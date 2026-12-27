@@ -1033,10 +1033,23 @@ class AppState: ObservableObject {
 
         // Scripted local E2E harness affordances; see CLAUDE.md ("Local
         // screen-share E2E").
-        if ProcessInfo.processInfo.environment["TAILSCREEN_AUTOSTART_SHARE"] == "1" {
+        switch ProcessInfo.processInfo.environment["TAILSCREEN_AUTOSTART_SHARE"] {
+        case "1":
             Task { @MainActor [weak self] in
                 await self?.runAutoStartShare()
             }
+        case "link":
+            // Signed out on purpose: `startSharing` then runs link-only.
+            Task { @MainActor [weak self] in
+                await self?.presentNativePicker()
+            }
+        default:
+            break
+        }
+        if let link = ProcessInfo.processInfo.environment["TAILSCREEN_AUTOJOIN_LINK"], !link.isEmpty,
+            !joinShare(input: link)
+        {
+            logger.log("TAILSCREEN_AUTOJOIN_LINK: not a share link; ignoring")
         }
         let autoConnectTarget = ProcessInfo.processInfo.environment["TAILSCREEN_AUTOCONNECT_TO"]
         if let target = autoConnectTarget, !target.isEmpty {
@@ -4693,6 +4706,12 @@ class AppState: ObservableObject {
     /// whether the popover is open.
     private func handlePendingViewersChanged(_ pending: [PendingViewerInfo]) {
         pendingViewers = pending
+        #if DEBUG
+            // Guest approval is mandatory, so this must never reach a release build.
+            if ProcessInfo.processInfo.environment["TAILSCREEN_APPROVE_GUESTS"] == "1" {
+                for guest in pending where guest.isGuest { approvePendingViewer(guest.id) }
+            }
+        #endif
         // Pending guests already hold a live tunnel, so fingerprints are
         // resolvable now.
         if shareLinkToken != nil, pending.contains(where: \.isGuest) {
