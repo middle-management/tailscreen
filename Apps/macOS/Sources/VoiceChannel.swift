@@ -11,13 +11,13 @@ import os
 // same decisions; the aliases below keep the queue-confined code reading naturally.
 
 /// PCM in -> Opus enc -> RTP out, and RTP in -> Opus dec (per SSRC) ->
-/// `VoiceMixer` (per 20ms slot) -> mixed PCM out. Hardware glue is `MicCapture`.
+/// `VoiceMixer` -> mixed PCM out. Hardware glue is `MicCapture`.
 ///
 /// The mix is real summation: `MicCapture` schedules everything `onMixedPCM`
 /// delivers onto ONE `AVAudioPlayerNode`, so emitting per SSRC with two
 /// remote voices would time-multiplex them instead of mixing (and double the
-/// queue depth against the overrun cap). `VoiceMixer` sums frames landing in
-/// the same slot; decoding, concealment, jitter and fades stay per SSRC.
+/// queue depth against the overrun cap). Decoding, concealment, jitter and
+/// fades stay per SSRC.
 ///
 /// Thread-safe via an internal serial queue: capture and network callbacks
 /// dispatch onto it; state only mutates there.

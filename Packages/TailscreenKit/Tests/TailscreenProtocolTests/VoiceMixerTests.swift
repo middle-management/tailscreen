@@ -3,12 +3,10 @@ import XCTest
 
 @testable import TailscreenAudio
 
-/// `VoiceMixer` — the per-slot sum between "one Opus decoder per SSRC" and
-/// "one playback queue per host". With two remote voices, per-SSRC emission
-/// decoded and delivered every frame correctly, but the host's queue played
-/// them in turn (20ms of one, then the other) which sounded "garbled" — so
-/// assertions here check the NUMBER of frames a slot produces and that their
-/// SAMPLES are the sum, never just "was something emitted".
+/// `VoiceMixer` — the sum between "one Opus decoder per SSRC" and "one
+/// playback queue per host". A wrong pairing still delivers every frame, and
+/// only sounds garbled, so these check how many frames come out and exactly
+/// which of each voice's frames went into them.
 final class VoiceMixerTests: XCTestCase {
     private func ms(_ value: Int) -> UInt64 { UInt64(value) * 1_000_000 }
 
@@ -23,196 +21,208 @@ final class VoiceMixerTests: XCTestCase {
         for k in 0..<10 {
             let samples = (0..<960).map { Float(sin(Double(k * 960 + $0) * 0.05)) * 0.4 }
             let out = mixer.add(ssrc: 7, samples: samples, nowNs: ms(1000 + 20 * k))
-            XCTAssertEqual(out.count, 1, "frame \(k): one in, one out — a lone voice is never held")
-            XCTAssertEqual(out[0], samples, "frame \(k): a lone voice must come out untouched")
+            XCTAssertEqual(out, [samples], "frame \(k): a lone voice is never held or altered")
         }
         XCTAssertEqual(mixer.liveVoiceCount, 1)
     }
 
-    // MARK: - Two voices
+    /// A burst (a stall ending, or concealment) plays in order, whole.
+    func testALoneVoicesBurstIsNotHeldOrSummed() {
+        var mixer = VoiceMixer()
+        for k in 1...12 {
+            let value = Float(k) / 100
+            XCTAssertEqual(mixer.add(ssrc: 2, samples: frame(value), nowNs: ms(1000)), [frame(value)])
+        }
+    }
 
-    /// Two voices in one slot must produce ONE frame whose samples are the
-    /// sum, not two frames for a queue to play one after the other.
-    func testTwoVoicesInOneSlotBecomeOneSummedFrame() {
+    // MARK: - Summing
+
+    func testTwoVoicesBecomeOneSummedFrame() {
         var mixer = VoiceMixer()
         XCTAssertEqual(mixer.add(ssrc: 2, samples: frame(0.25), nowNs: ms(1000)), [frame(0.25)])
-        // B arrives 5ms later: opens a slot, waits for A's next frame.
-        XCTAssertEqual(mixer.add(ssrc: 3, samples: frame(0.5), nowNs: ms(1005)), [])
+        XCTAssertEqual(mixer.add(ssrc: 3, samples: frame(0.5), nowNs: ms(1005)), [], "waits for the other voice")
         XCTAssertEqual(mixer.liveVoiceCount, 2)
-        XCTAssertEqual(mixer.add(ssrc: 2, samples: frame(0.125), nowNs: ms(1020)), [])
-        let out = mixer.add(ssrc: 3, samples: frame(0.5), nowNs: ms(1025))
-        XCTAssertEqual(out.count, 1, "one slot, one frame — not one per voice")
-        XCTAssertEqual(out[0].count, 960)
-        XCTAssertEqual(out[0], frame(0.625), "the slot's frame must be the SUM of its two voices")
+        XCTAssertEqual(
+            mixer.add(ssrc: 2, samples: frame(0.125), nowNs: ms(1020)), [frame(0.625)],
+            "leaves the moment both voices are in")
     }
 
-    /// Two voices at 50Hz each come out as 50 frames/sec, never 100 alternating.
-    func testSteadyStateEmitsOneFrameForEveryTwoIn() {
-        var mixer = VoiceMixer()
-        var emitted: [[Float]] = []
-        let frames = 50
-        for k in 0..<frames {
-            emitted += mixer.add(ssrc: 2, samples: frame(Float(k + 1) / 10000), nowNs: ms(1000 + 20 * k))
-            emitted += mixer.add(ssrc: 3, samples: frame(Float(k + 1) / 1000), nowNs: ms(1004 + 20 * k))
-        }
-        XCTAssertEqual(emitted.count, frames, "one frame per 20 ms slot")
-        // Frame 0: A alone. Frame k ≥ 1: B's (k-1)th summed with A's kth.
-        XCTAssertEqual(emitted[0], frame(1 / 10000))
-        for k in 1..<frames {
-            let expected = Float(k + 1) / 10000 + Float(k) / 1000
-            XCTAssertEqual(emitted[k][0], expected, accuracy: 1e-6, "slot \(k) is not the sum")
-            XCTAssertEqual(emitted[k][959], expected, accuracy: 1e-6)
-        }
-    }
-
-    func testTheSumIsClampedToUnitRange() {
-        var mixer = VoiceMixer()
-        _ = mixer.add(ssrc: 2, samples: frame(0.8), nowNs: ms(1000))
-        _ = mixer.add(ssrc: 3, samples: frame(0.7), nowNs: ms(1005))
-        _ = mixer.add(ssrc: 2, samples: frame(0.8), nowNs: ms(1020))
-        let positive = mixer.add(ssrc: 3, samples: frame(-0.7), nowNs: ms(1025))
-        XCTAssertEqual(positive, [frame(1.0)], "0.7 + 0.8 must clamp to 1")
-        _ = mixer.add(ssrc: 2, samples: frame(-0.8), nowNs: ms(1040))
-        let negative = mixer.add(ssrc: 3, samples: frame(0), nowNs: ms(1045))
-        XCTAssertEqual(negative, [frame(-1.0)], "-0.7 + -0.8 must clamp to -1")
-    }
-
-    /// A concealment burst (several frames of one SSRC in one instant) must
-    /// come out sequentially, never summed with itself.
-    func testOneVoiceNeverSumsWithItself() {
-        var mixer = VoiceMixer()
-        _ = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1000))
-        _ = mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1005))
-        XCTAssertEqual(mixer.add(ssrc: 2, samples: frame(0.3), nowNs: ms(1020)), [])
-        let second = mixer.add(ssrc: 2, samples: frame(0.4), nowNs: ms(1020))
-        XCTAssertEqual(second, [frame(0.5)], "A's repeat closes the slot holding B + A's first frame")
-        let third = mixer.add(ssrc: 2, samples: frame(0.6), nowNs: ms(1020))
-        XCTAssertEqual(third, [frame(0.4)], "the burst's frames play one after another, unsummed")
-    }
-
-    /// A frame arriving more than 20ms after a slot opened is the next slot.
-    func testFramesMoreThanASlotApartAreNotSummed() {
-        var mixer = VoiceMixer()
-        _ = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1000))
-        XCTAssertEqual(mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1005)), [])
-        let late = mixer.add(ssrc: 2, samples: frame(0.3), nowNs: ms(1030))  // 25ms after B
-        XCTAssertEqual(late, [frame(0.2)], "B's frame plays alone, unclamped and unchanged")
-        XCTAssertEqual(mixer.add(ssrc: 3, samples: frame(0.4), nowNs: ms(1045)), [])
-        let next = mixer.add(ssrc: 2, samples: frame(0), nowNs: ms(1050))
-        XCTAssertEqual(next.count, 1)
-        assertFrame(next[0], equals: frame(0.7), "A's late frame + B's next")
-    }
-
-    func testThreeVoicesInOneSlotSumOnce() {
+    func testThreeVoicesSumOnce() {
         var mixer = VoiceMixer()
         _ = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1000))
         XCTAssertEqual(mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1003)), [])
         XCTAssertEqual(mixer.add(ssrc: 4, samples: frame(0.3), nowNs: ms(1006)), [])
-        XCTAssertEqual(mixer.add(ssrc: 2, samples: frame(0.4), nowNs: ms(1020)), [])
-        XCTAssertEqual(mixer.liveVoiceCount, 3)
-        let out = mixer.add(ssrc: 3, samples: frame(0), nowNs: ms(1023))
+        let out = mixer.add(ssrc: 2, samples: frame(0.4), nowNs: ms(1020))
         XCTAssertEqual(out.count, 1)
-        XCTAssertEqual(out[0][0], 0.9, accuracy: 1e-6, "B + C + A's next")
+        XCTAssertEqual(out.first?.first ?? 0, 0.9, accuracy: 1e-6)
     }
 
-    // MARK: - Leaving and returning
-
-    /// A peer who mutes stops sending. Their slot-mate must not stay held
-    /// one frame behind forever — once the quiet voice ages out of the live
-    /// window, the mixer flushes the held frame rather than dropping it.
-    func testAQuietVoiceStopsHoldingTheOtherAndNothingIsLost() {
-        var mixer = VoiceMixer()
-        var emitted: [[Float]] = []
-        emitted += mixer.add(ssrc: 2, samples: frame(0.01), nowNs: ms(1000))
-        emitted += mixer.add(ssrc: 3, samples: frame(0.1), nowNs: ms(1005))
-        emitted += mixer.add(ssrc: 2, samples: frame(0.02), nowNs: ms(1020))
-        emitted += mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1025))
-        var fed = 4
-        // A alone from here. Inside B's live window every A frame is held
-        // one behind; the first frame past the window flushes it.
-        var sawTheFlush = false
-        for k in 2..<20 {
-            let now = ms(1000 + 20 * k)
-            let out = mixer.add(ssrc: 2, samples: frame(Float(k + 1) / 100), nowNs: now)
-            fed += 1
-            emitted += out
-            let bStillLive = now &- ms(1025) <= VoiceMixer.liveWindowNs
-            if k == 2 {
-                XCTAssertEqual(out, [], "frame 2 joins the slot B's last frame opened")
-            } else if bStillLive {
-                XCTAssertEqual(out.count, 1, "frame \(k): held one behind while B counts as live")
-                XCTAssertEqual(mixer.liveVoiceCount, 2)
-            } else if !sawTheFlush {
-                sawTheFlush = true
-                XCTAssertEqual(out.count, 2, "frame \(k): the held frame flushes ahead of this one")
-                XCTAssertEqual(out[1], frame(Float(k + 1) / 100), "and this one passes through as is")
-                XCTAssertEqual(mixer.liveVoiceCount, 1, "B has been forgotten")
-            } else {
-                XCTAssertEqual(out.count, 1, "frame \(k): back to plain pass-through")
-            }
+    func testTheSumIsClampedToUnitRange() {
+        for sign: Float in [1, -1] {
+            var mixer = VoiceMixer()
+            _ = mixer.add(ssrc: 2, samples: frame(0), nowNs: ms(1000))
+            _ = mixer.add(ssrc: 3, samples: frame(0.7 * sign), nowNs: ms(1005))
+            XCTAssertEqual(
+                mixer.add(ssrc: 2, samples: frame(0.8 * sign), nowNs: ms(1020)), [frame(sign)])
         }
-        XCTAssertTrue(sawTheFlush, "B must age out of the live window within the run")
-        XCTAssertEqual(emitted.count, fed - 2, "no frame is dropped on the way back to one voice")
-        assertFrame(emitted[1], equals: frame(0.12), "B's first + A's second")
-        assertFrame(emitted[2], equals: frame(0.23), "B's second + A's third")
     }
 
-    /// A lost packet must not flip the mixer to pass-through and back — the
-    /// live window is wider than a concealable gap.
-    func testALostPacketDoesNotFlipTheMode() {
-        var mixer = VoiceMixer()
-        _ = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1000))
-        _ = mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1005))
-        _ = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1020))
-        _ = mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1025))
-        let joined = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1040))
-        XCTAssertEqual(joined, [], "joins the slot B's last frame opened")
-        let stillHeld = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1060))
-        XCTAssertEqual(stillHeld.count, 1, "A is still held one behind: B is live, just missing a frame")
-        XCTAssertEqual(mixer.liveVoiceCount, 2)
-        XCTAssertEqual(mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1065)), [])
-        XCTAssertEqual(mixer.add(ssrc: 2, samples: frame(0), nowNs: ms(1080)), [frame(0.3)])
-    }
-
-    // MARK: - Edges
-
-    /// Opus can hand back a short frame; the slot's frame is as long as its
-    /// longest contributor, the rest being the longer voice alone.
+    /// Opus can hand back a short frame; the rest is the longer voice alone.
     func testMismatchedFrameLengthsSumOverTheOverlap() {
         var mixer = VoiceMixer()
-        _ = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1000))
-        _ = mixer.add(ssrc: 3, samples: frame(0.2, count: 480), nowNs: ms(1005))
-        _ = mixer.add(ssrc: 2, samples: frame(0.3), nowNs: ms(1020))
-        let out = mixer.add(ssrc: 3, samples: frame(0), nowNs: ms(1025))
-        XCTAssertEqual(out.count, 1)
-        XCTAssertEqual(out[0].count, 960, "as long as the longest contributor")
-        XCTAssertEqual(out[0][0], 0.5, accuracy: 1e-6)
-        XCTAssertEqual(out[0][479], 0.5, accuracy: 1e-6)
-        XCTAssertEqual(out[0][480], 0.3, accuracy: 1e-6, "past the short frame it is the long one alone")
-        XCTAssertEqual(out[0][959], 0.3, accuracy: 1e-6)
+        _ = mixer.add(ssrc: 2, samples: frame(0), nowNs: ms(1000))
+        _ = mixer.add(ssrc: 3, samples: frame(0.25, count: 480), nowNs: ms(1005))
+        XCTAssertEqual(
+            mixer.add(ssrc: 2, samples: frame(0.5), nowNs: ms(1020)),
+            [frame(0.75, count: 480) + frame(0.5, count: 480)])
     }
 
-    /// A new session starts with nothing held from the previous one.
-    func testResetForgetsTheVoicesAndDropsTheHeldSlot() {
+    // MARK: - Uneven networks
+
+    /// Numbered frames through a simulated network. Voice `v` writes its frame
+    /// number at sample `v`, so each output frame says what it was made of
+    /// (0: nothing from that voice).
+    private func numberedRun(
+        voices: Int, frames: Int, arrivalMs: (_ voice: Int, _ frame: Int) -> Double?
+    ) -> [[Int]] {
+        var arrivals: [(at: Double, voice: Int, frame: Int)] = []
+        for voice in 0..<voices {
+            var last = 0.0
+            for number in 1...frames {
+                guard let at = arrivalMs(voice, number) else { continue }
+                last = max(last, at)  // one path never reorders its own packets
+                arrivals.append((last, voice, number))
+            }
+        }
+        arrivals.sort { ($0.at, $0.voice, $0.frame) < ($1.at, $1.voice, $1.frame) }
+
+        var mixer = VoiceMixer()
+        var output: [[Int]] = []
+        for arrival in arrivals {
+            var samples = [Float](repeating: 0, count: voices)
+            samples[arrival.voice] = Float(arrival.frame) / 10_000
+            let now = UInt64((1000 + arrival.at) * 1_000_000)
+            for mixed in mixer.add(ssrc: UInt32(arrival.voice + 2), samples: samples, nowNs: now) {
+                output.append(mixed.map { Int(($0 * 10_000).rounded()) })
+            }
+        }
+        return output
+    }
+
+    /// How often a voice's frames did not follow each other, ignoring the
+    /// first second, in which the voices find their places.
+    private func breaks(_ output: [[Int]], voice: Int) -> Int {
+        let numbers = output.dropFirst(50).map { $0[voice] }
+        return zip(numbers, numbers.dropFirst()).filter { $1 != $0 + 1 }.count
+    }
+
+    /// The bug that garbled group calls: pairing by arrival time split one
+    /// slot in two whenever delay varied, up to doubling the frame rate.
+    func testUnevenDelayNeitherSplitsNorSkipsAnyVoice() {
+        for voices in 2...4 {
+            for spread in [0.0, 15, 40] {
+                var random = SeededRandom(state: UInt64(voices))
+                var delays: [[Double]] = []
+                for _ in 0..<voices {
+                    delays.append((0...1000).map { _ in Double.random(in: 0...max(spread, 0.001), using: &random) })
+                }
+                let output = numberedRun(voices: voices, frames: 1000) { voice, number in
+                    Double(number * 20 + voice * 5) + delays[voice][number]
+                }
+                let context = "\(voices) voices, delay varying \(spread) ms"
+                XCTAssertLessThanOrEqual(output.count, 1000 + 3, context)
+                XCTAssertGreaterThan(output.count, 990, context)
+                for voice in 0..<voices {
+                    XCTAssertEqual(breaks(output, voice: voice), 0, "\(context), voice \(voice)")
+                }
+            }
+        }
+    }
+
+    /// Someone else's bad network must not reach this voice, and their backlog
+    /// must not be played as extra frames between this one's.
+    func testAStalledVoiceDoesNotDamageTheOther() {
+        for stallMs in [150, 400] {
+            // 950: the run ends between stalls, with both voices sending.
+            let output = numberedRun(voices: 2, frames: 950) { voice, number in
+                let at = number * 20
+                let phase = at % 2000
+                let isStalled = voice == 1 && at >= 2000 && phase < stallMs
+                return Double(at + voice * 7 + (isStalled ? stallMs - phase : 0))
+            }
+            XCTAssertEqual(breaks(output, voice: 0), 0, "stall of \(stallMs) ms")
+            XCTAssertLessThanOrEqual(output.count, 950 + 3)
+            let lag = output.filter { $0[0] != 0 && $0[1] != 0 }.map { $0[0] - $0[1] }.max() ?? .max
+            XCTAssertLessThanOrEqual(lag, 6, "within 120 ms: the stalled voice catches up afterwards")
+        }
+    }
+
+    func testAVoiceThatMutesAndReturnsDoesNotDamageTheOther() {
+        let output = numberedRun(voices: 2, frames: 1000) { voice, number in
+            voice == 1 && (number / 50) % 2 == 1 ? nil : Double(number * 20 + voice * 7)
+        }
+        XCTAssertEqual(breaks(output, voice: 0), 0)
+        XCTAssertGreaterThan(output.filter { $0[1] != 0 }.count, 450, "and is itself heard on return")
+    }
+
+    // MARK: - Leaving
+
+    /// The wait for a voice that stopped happens once, is short, and loses
+    /// nothing.
+    func testAMutedVoiceIsWaitedForOnlyOnce() {
+        var mixer = VoiceMixer()
+        _ = mixer.add(ssrc: 2, samples: frame(0.01), nowNs: ms(1000))
+        _ = mixer.add(ssrc: 3, samples: frame(0.1), nowNs: ms(1005))
+        _ = mixer.add(ssrc: 2, samples: frame(0.02), nowNs: ms(1020))
+
+        for k in 0..<3 {
+            XCTAssertEqual(mixer.add(ssrc: 2, samples: frame(Float(k + 3) / 100), nowNs: ms(1040 + 20 * k)), [])
+        }
+        let released = mixer.add(ssrc: 2, samples: frame(0.06), nowNs: ms(1100))
+        XCTAssertEqual(released, [frame(0.03), frame(0.04), frame(0.05), frame(0.06)])
+        for k in 0..<50 {
+            XCTAssertEqual(
+                mixer.add(ssrc: 2, samples: frame(0.5), nowNs: ms(1120 + 20 * k)).count, 1,
+                "never held again")
+        }
+        XCTAssertEqual(mixer.liveVoiceCount, 1, "and forgotten")
+    }
+
+    /// Frames missed long ago are not a debt: taking them out of new speech
+    /// would silence a voice that has just come back.
+    func testAReturningVoiceLosesNothingWhenTheOtherStops() {
+        var mixer = VoiceMixer()
+        for k in 0..<20 {
+            _ = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1000 + 20 * k))
+            if k == 0 { _ = mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1005)) }
+        }
+        var heard = 0
+        for k in 20..<70 {
+            heard += mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1005 + 20 * k)).count
+        }
+        XCTAssertGreaterThanOrEqual(heard, 49)
+    }
+
+    func testResetForgetsTheVoicesAndDropsWhatWasHeld() {
         var mixer = VoiceMixer()
         _ = mixer.add(ssrc: 2, samples: frame(0.1), nowNs: ms(1000))
         _ = mixer.add(ssrc: 3, samples: frame(0.2), nowNs: ms(1005))
         XCTAssertEqual(mixer.liveVoiceCount, 2)
         mixer.reset()
         XCTAssertEqual(mixer.liveVoiceCount, 0)
-        let out = mixer.add(ssrc: 9, samples: frame(0.4), nowNs: ms(1010))
-        XCTAssertEqual(out, [frame(0.4)], "a fresh session's first voice passes straight through")
+        XCTAssertEqual(mixer.add(ssrc: 9, samples: frame(0.4), nowNs: ms(1010)), [frame(0.4)])
     }
 }
 
-/// Element-wise comparison for whole frames with a tolerance.
-private func assertFrame(
-    _ actual: [Float], equals expected: [Float], accuracy: Float = 1e-6, _ message: String = "",
-    file: StaticString = #filePath, line: UInt = #line
-) {
-    XCTAssertEqual(actual.count, expected.count, "frame length: \(message)", file: file, line: line)
-    for (i, (a, e)) in zip(actual, expected).enumerated() where abs(a - e) > accuracy {
-        XCTFail("sample \(i): \(a) != \(e) ± \(accuracy): \(message)", file: file, line: line)
-        return
+/// The same "network" on every run and platform.
+private struct SeededRandom: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }
