@@ -174,6 +174,7 @@ public enum DiagnosticsVerdict {
         var notes: [String] = []
         /// Something was measured long enough to call the picture good.
         var judgedVideo = false
+        var judgedLag = false
 
         init(limits: Thresholds) { self.limits = limits }
 
@@ -205,6 +206,7 @@ public enum DiagnosticsVerdict {
                 gradeFaults(side)
             }
             if !judgedVideo { notJudged.append("video: no viewer recording long enough to judge") }
+            if !judgedLag { notJudged.append("lag: no sharer recording with a measured round trip") }
             if !sides.contains(where: { $0.has(.audioSummary) }) {
                 notJudged.append("audio: no audio was running, or this build did not record it")
             }
@@ -291,7 +293,6 @@ public enum DiagnosticsVerdict {
             gradeShare(
                 windows, .video, side, "over \(Int(lossPercent))% of video was lost for good"
             ) { Double($0.int("loss_q8") ?? 0) * 100 / 255 > lossPercent }
-            gradeRoundTrip(windows, side)
             let quiet = windows.filter { $0.int("video_packets") == 0 }.count
             if Double(quiet) / Double(windows.count) >= limits.failShare {
                 notJudged.append(
@@ -315,18 +316,20 @@ public enum DiagnosticsVerdict {
             add(.connection, side, failure: true, message)
         }
 
+        /// From the sharer's rows only: the viewer's `rtt_ms` is a 60 ms
+        /// placeholder until a retransmit has been timed.
+        ///
+        /// By the lowest reading, because builds up to 0.10.0-rc.19 could
+        /// record up to a second of holding time as round trip on a fast link.
         private mutating func gradeRoundTrip(_ windows: [DiagnosticEvent], _ side: Side) {
             // Zero means "not measured", which is not the same as fast.
-            let samples = windows.compactMap { $0.int("rtt_ms") }.filter { $0 > 0 }.sorted()
-            guard !samples.isEmpty else {
-                notJudged.append("lag: \(side.device) never measured a round trip")
-                return
-            }
-            let median = samples[samples.count / 2]
-            if median > limits.rttWarnMs {
+            let samples = windows.compactMap { $0.int("rtt_ms") }.filter { $0 > 0 }
+            guard samples.count >= limits.minimumWindows, let lowest = samples.min() else { return }
+            judgedLag = true
+            if lowest > limits.rttWarnMs {
                 add(
-                    .lag, side, failure: median > limits.rttFailMs,
-                    "the round trip was typically \(median) ms")
+                    .lag, side, failure: lowest > limits.rttFailMs,
+                    "the round trip never dropped below \(lowest) ms")
             }
         }
 
@@ -364,6 +367,7 @@ public enum DiagnosticsVerdict {
 
             let windows = side.all(.transportSummary, .sharer)
             guard windows.count >= limits.minimumWindows else { return }
+            gradeRoundTrip(windows, side)
             // Only a viewer that has reported before can be said to have stopped.
             gradeShare(
                 windows, .connection, side, "a viewer stopped reporting back", failing: false

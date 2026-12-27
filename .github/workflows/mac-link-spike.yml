@@ -61,7 +61,7 @@ jobs:
         env:
           TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/hopeless
           TAILSCREEN_E2E_LOSS: '5'
-          TAILSCREEN_E2E_DELAY: '300'
+          TAILSCREEN_E2E_DELAY: '400'
           TAILSCREEN_E2E_EXPECT: FAIL
         run: ./scripts/e2e-mac-link.sh
       - name: Write the summary

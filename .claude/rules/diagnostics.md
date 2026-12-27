@@ -130,8 +130,9 @@ Pairing derives from **events, not header roles** — one process can be sharer 
 
 `DiagnosticsVerdict` (`make call-verdict`, or the merge binary's `--verdict`: exit 0 pass, 3 fail, 4 inconclusive) grades one call so a script can gate on it.
 
-- **Never pass on absence.** No viewer windows is `inconclusive`; anything unmeasured (no audio rows, RTT 0, a host that doesn't count underruns) goes in `notJudged`.
+- **Never pass on absence.** No viewer windows is `inconclusive`; anything unmeasured (no audio rows, a sharer RTT of 0, a host that doesn't count underruns) goes in `notJudged`.
 - **Judge by the share of bad windows, not a total** — one hiccup and a fault that never stopped can sum to the same number.
+- **Lag comes from the sharer's `rtt_ms`, by its lowest reading.** The viewer's is a 60 ms placeholder until a NACK has been timed, and older builds' sharer rows spike by up to a second on fast links.
 - **`Thresholds` are starting points** read off the rc.14–rc.18 reports, not fitted to labelled calls. Tune them against real bundles, and add the bundle's shape to `DiagnosticsVerdictTests`.
 - **Pair on SSRC and time**: SSRCs restart per share, so the number alone matches unrelated calls.
 - **`capture.restarted` is not bad news by itself**: changing source and the codec/bit-depth fallbacks restart capture on purpose. `CaptureRestartReason.isPlanned` decides, and an unknown reason counts as unplanned.

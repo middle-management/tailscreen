@@ -93,7 +93,7 @@ final class DiagnosticsVerdictTests: XCTestCase {
 
     func testACleanPairPassesWithNothingToSay() {
         let report = DiagnosticsVerdict.evaluate([
-            bundle("sharer", sharer() + audio(12, [:])),
+            bundle("sharer", sharer() + sharerRoundTrips([40, 42]) + audio(12, [:])),
             bundle("viewer", viewer() + audio(12, [:]))
         ])
         XCTAssertEqual(report.outcome, .pass, DiagnosticsVerdict.render(report))
@@ -197,22 +197,46 @@ final class DiagnosticsVerdictTests: XCTestCase {
         XCTAssertTrue(report.notJudged.contains { $0.contains("a still screen") }, "\(report)")
     }
 
-    func testLossAndLagFail() {
-        let report = DiagnosticsVerdict.evaluate([
-            bundle("v", viewer(transport: ["loss_q8": 26, "rtt_ms": 700]))
-        ])
+    func testLossFails() {
         XCTAssertEqual(
-            failures(report),
-            [
-                "over 3% of video was lost for good in 12 of 12 windows",
-                "the round trip was typically 700 ms"
-            ])
+            failures(DiagnosticsVerdict.evaluate([bundle("v", viewer(transport: ["loss_q8": 26]))])),
+            ["over 3% of video was lost for good in 12 of 12 windows"])
     }
 
-    /// Zero is "never measured", not "instant".
+    private func sharerRoundTrips(_ values: [Int64]) -> [Entry] {
+        values.map {
+            Entry(
+                name: .transportSummary, role: .sharer, fields: ["addr": addr, "rtt_ms": .int($0)])
+        }
+    }
+
+    private func gradeRoundTrips(_ values: [Int64]) -> DiagnosticsVerdict.Report {
+        DiagnosticsVerdict.evaluate([
+            bundle("s", sharer() + sharerRoundTrips(values)), bundle("v", viewer())
+        ])
+    }
+
+    func testLagIsJudgedFromTheSharersMeasurement() {
+        XCTAssertEqual(
+            failures(gradeRoundTrips([0, 640, 610, 700])),
+            ["the round trip never dropped below 610 ms"])
+        XCTAssertEqual(gradeRoundTrips([40, 45, 52]).findings, [])
+    }
+
+    /// Recorded from a zero-loss loopback call by the build that reported
+    /// holding time as round trip.
+    func testSpikesFromTheHoldingTimeBugDoNotReadAsLag() {
+        let recorded: [Int64] = [232, 109, 922, 750, 714, 492, 3, 934, 0, 468]
+        XCTAssertEqual(gradeRoundTrips(recorded).findings, [])
+    }
+
+    /// Zero is "never measured", and the viewer's own number is a placeholder.
     func testAnUnmeasuredRoundTripIsNotReportedAsFast() {
-        let report = DiagnosticsVerdict.evaluate([bundle("v", viewer(transport: ["rtt_ms": 0]))])
-        XCTAssertTrue(report.notJudged.contains { $0.hasPrefix("lag:") }, "\(report)")
+        for report in [
+            gradeRoundTrips([0, 0, 0]), DiagnosticsVerdict.evaluate([bundle("v", viewer())])
+        ] {
+            XCTAssertTrue(report.notJudged.contains { $0.hasPrefix("lag:") }, "\(report)")
+        }
     }
 
     func testSilentMicrophoneFailsButMutedDoesNot() {
