@@ -438,9 +438,9 @@ final class VoiceChannel: @unchecked Sendable {
             if index == frames - 1, frames < missing { VoiceReceiveDecisions.fadeToSilence(&fill) }
             _ = VoiceReceiveDecisions.clampToUnitRange(&fill)
             emitMixed(ssrc: ssrc, samples: fill, nowNs: nowNs)
+            statsLock.withLock { $0.concealedFrames += 1 }
             emitted += 1
         }
-        statsLock.withLock { $0.concealedFrames += emitted }
         return emitted
     }
 
