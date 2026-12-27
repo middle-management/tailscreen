@@ -66,7 +66,8 @@ final class RecoveringVideoDecoder: @unchecked Sendable {
 
     func decode(data: Data, isKeyframe: Bool) {
         let now = nowNs()
-        if let actions = state.withLock({ $0.watch.submitting(nowNs: now) }) {
+        let actions = state.withLock { $0.watch.submitting(nowNs: now) }
+        if !actions.isEmpty {
             logger.log("RecoveringVideoDecoder: frames go in and nothing comes out, replacing the decoder")
             replaceWorker()
             for action in actions { report(action) }

@@ -378,7 +378,7 @@ public enum DiagnosticsVerdict {
             // Only a viewer that has reported before can be said to have stopped.
             gradeShare(
                 windows, .connection, side, "a viewer stopped reporting back", failing: false
-            ) { $0.bool("rr_received") == true && $0.bool("rr_fresh") == false }
+            ) { $0.has("rr_received", true) && $0.has("rr_fresh", false) }
             gradeShare(
                 windows, .video, side, "quality was cut to under a quarter of normal", failing: false
             ) {
@@ -416,7 +416,7 @@ public enum DiagnosticsVerdict {
             }
 
             let sent = side.all(.audioUplinkSummary)
-            let live = sent.filter { $0.bool("muted") == false }
+            let live = sent.filter { $0.has("muted", false) }
             if live.count >= limits.minimumWindows {
                 gradeShare(live, .audio, side, "the microphone was on but delivered silence") {
                     $0.double("peak_level") == 0
@@ -434,7 +434,7 @@ public enum DiagnosticsVerdict {
 
         private mutating func gradeFaults(_ side: Side) {
             for loop in side.all(.receiveLoopFailed) {
-                if loop.bool("share_ended") == false {
+                if loop.has("share_ended", false) {
                     add(
                         .connection, side, failure: false,
                         "the share link's connection failed; the rest of the share went on")
@@ -507,8 +507,8 @@ extension DiagnosticEvent {
         return nil
     }
 
-    fileprivate func bool(_ key: String) -> Bool? {
-        if case .bool(let value)? = fields[key] { return value }
-        return nil
+    /// False when the field is missing, whichever value is asked for.
+    fileprivate func has(_ key: String, _ value: Bool) -> Bool {
+        fields[key] == .bool(value)
     }
 }

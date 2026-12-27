@@ -11,9 +11,8 @@ final class DecodeStallWatchTests: XCTestCase {
     ) -> [(ms: Int, actions: [DecodeRecoveryAction])] {
         var stalls: [(ms: Int, actions: [DecodeRecoveryAction])] = []
         for frame in 0..<(seconds * 50) {
-            if let actions = watch.submitting(nowNs: 1 + UInt64(frame) * frameNs) {
-                stalls.append((frame * 20, actions))
-            }
+            let actions = watch.submitting(nowNs: 1 + UInt64(frame) * frameNs)
+            if !actions.isEmpty { stalls.append((frame * 20, actions)) }
             answer(frame, &watch)
         }
         return stalls
@@ -59,12 +58,12 @@ final class DecodeStallWatchTests: XCTestCase {
     func testFewFramesOverALongTimeAreNoStall() {
         var watch = DecodeStallWatch()
         for frame in 0..<DecodeStallWatch.minUnansweredFrames {
-            XCTAssertNil(watch.submitting(nowNs: 1 + UInt64(frame) * 5_000_000_000))
+            XCTAssertEqual(watch.submitting(nowNs: 1 + UInt64(frame) * 5_000_000_000), [])
         }
     }
 
     func testABurstIsNoStall() {
         var watch = DecodeStallWatch()
-        for _ in 0..<500 { XCTAssertNil(watch.submitting(nowNs: 1)) }
+        for _ in 0..<500 { XCTAssertEqual(watch.submitting(nowNs: 1), []) }
     }
 }

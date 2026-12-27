@@ -26,14 +26,14 @@ public struct DecodeStallWatch: Equatable, Sendable {
         stalls <= 1 ? Self.baseWaitNs : min(Self.baseWaitNs << UInt64(min(stalls - 1, 8)), Self.maxWaitNs)
     }
 
-    /// Count a frame about to be submitted. Returns nil while the decoder is
-    /// answering, or what to do once it is stalled, in order. A stall always
+    /// Count a frame about to be submitted. Returns nothing while the decoder
+    /// is answering, or what to do once it is stalled, in order. A stall always
     /// starts with `.recreateSession`, and the caller must then replace the
     /// decoder.
-    public mutating func submitting(nowNs: UInt64) -> [DecodeRecoveryAction]? {
+    public mutating func submitting(nowNs: UInt64) -> [DecodeRecoveryAction] {
         if unanswered == 0 { waitingSinceNs = nowNs }
         unanswered += 1
-        guard unanswered > Self.minUnansweredFrames, nowNs &- waitingSinceNs >= waitNs else { return nil }
+        guard unanswered > Self.minUnansweredFrames, nowNs &- waitingSinceNs >= waitNs else { return [] }
         stalls += 1
         // This frame is the replacement's first.
         unanswered = 1

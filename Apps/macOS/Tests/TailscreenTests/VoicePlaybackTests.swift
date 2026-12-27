@@ -20,7 +20,11 @@ final class VoicePlaybackTests: XCTestCase {
     private let engine = AVAudioEngine()
     private let overruns = Counter()
     private let underruns = Counter()
-    private var playback: VoicePlayback!
+    /// First used once `setUpWithError` has given the engine its format.
+    private lazy var playback = VoicePlayback(
+        label: "test", format: engine.manualRenderingFormat, targetDepth: { 3 },
+        onOverrun: { [overruns] in overruns.bump() },
+        onUnderrun: { [underruns] in underruns.bump() })
     private var sentFrames = 0
 
     override func setUpWithError() throws {
@@ -29,10 +33,6 @@ final class VoicePlaybackTests: XCTestCase {
                 commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
         try engine.enableManualRenderingMode(
             .offline, format: format, maximumFrameCount: AVAudioFrameCount(Self.frame))
-        playback = VoicePlayback(
-            label: "test", format: format, targetDepth: { 3 },
-            onOverrun: { [overruns] in overruns.bump() },
-            onUnderrun: { [underruns] in underruns.bump() })
         engine.attach(playback.node)
         engine.connect(playback.node, to: engine.mainMixerNode, format: format)
         try engine.start()
