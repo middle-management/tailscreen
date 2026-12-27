@@ -113,6 +113,13 @@ on:
         required: false
         type: boolean
         default: false
+      call_peer:
+        description: >-
+          With run_calls, the machine to call over the internet: linux or mac,
+          whose job is named `<peer>-calls`.
+        required: false
+        type: string
+        default: linux
       upload_dist:
         required: false
         type: boolean
@@ -1128,15 +1135,16 @@ jobs:
         with:
           go-version-file: web/viewer/go.mod
           cache: false
+      # Not in the Mac's run too: once a night is enough.
       - name: Call on four networks
-        if: inputs.run_calls
+        if: inputs.run_calls && inputs.call_peer == 'linux'
         shell: bash
         env:
           TAILSCREEN_BIN: ${{ github.workspace }}/dist/tailscreen.exe
           TAILSCREEN_E2E_DIR: ${{ github.workspace }}/.e2e-calls
         run: ./scripts/e2e-all-calls.sh
       - name: Upload the calls' logs and screenshots
-        if: ${{ always() && inputs.run_calls }}
+        if: ${{ always() && inputs.run_calls && inputs.call_peer == 'linux' }}
         uses: actions/upload-artifact@v7
         with:
           name: windows-calls
@@ -1151,26 +1159,26 @@ jobs:
           retention-days: 7
       # The real internet differs from night to night, so not on pull requests.
       # The other machine's job runs the same two, in the same order.
-      - name: Watch the Linux machine
+      - name: Watch the ${{ inputs.call_peer }} machine
         if: ${{ !cancelled() && inputs.run_calls && github.event_name != 'pull_request' }}
         uses: ./.github/actions/cross-call
         env:
           TAILSCREEN_BIN: ${{ github.workspace }}/dist/tailscreen.exe
           TAILSCREEN_E2E_TOOLS: ${{ github.workspace }}/.e2e-calls/tools
         with:
-          call: linux-to-windows
+          call: ${{ inputs.call_peer }}-to-windows
           side: viewer
-          peer: linux-calls
-      - name: Share to the Linux machine
+          peer: ${{ inputs.call_peer }}-calls
+      - name: Share to the ${{ inputs.call_peer }} machine
         if: ${{ !cancelled() && inputs.run_calls && github.event_name != 'pull_request' }}
         uses: ./.github/actions/cross-call
         env:
           TAILSCREEN_BIN: ${{ github.workspace }}/dist/tailscreen.exe
           TAILSCREEN_E2E_TOOLS: ${{ github.workspace }}/.e2e-calls/tools
         with:
-          call: windows-to-linux
+          call: windows-to-${{ inputs.call_peer }}
           side: sharer
-          peer: linux-calls
+          peer: ${{ inputs.call_peer }}-calls
 
       # `--ui-preview` renders the hub seeded with the same deterministic
       # fake tailnet the GTK and macOS apps show — signed in, fake peers, no

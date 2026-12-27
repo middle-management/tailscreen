@@ -70,7 +70,7 @@ Ten files under `.github/workflows/`; find current jobs/legs with `rg` rather th
 
 `calls.yml`, nightly (`cron: 11 4 * * *`) + `workflow_dispatch`, and on pull requests that touch the test: `scripts/e2e-all-calls.sh` on Linux (Xvfb + PipeWire in the noble container) and on Windows (`app-windows.yml` with `run_calls: true`, from the staged `dist/`). Artifacts `linux-calls` and `windows-calls`. `run_calls` builds with `TAILSCREEN_E2E_HOOKS=1`, whose app approves guests by itself: never combine it with an upload of the app, and it never saves the shared build cache.
 
-Outside pull requests the same two jobs then call each other over the internet, once each way (`linux-to-windows`, `windows-to-linux`), through `.github/actions/cross-call`: the link and the viewer's diagnostics travel as artifacts, and the sharing job grades both sides. Both jobs must make the same calls in the same order, or they wait for each other. Re-run all jobs, never just the failed one: artifact names carry the attempt, so a lone job finds nobody. To try a branch: `workflow_dispatch` on it.
+Outside pull requests the same two jobs then call each other over the internet, once each way (`linux-to-windows`, `windows-to-linux`), and `mac-calls.yml` does the same with a Windows job of its own (`mac-to-windows`, `windows-to-mac`; `mac-found` holds that job back until there is a Mac), through `.github/actions/cross-call`: the link and the viewer's diagnostics travel as artifacts, and the sharing job grades both sides. Both jobs must make the same calls in the same order, or they wait for each other. Re-run all jobs, never just the failed one: artifact names carry the attempt, so a lone job finds nobody. To try a branch: `workflow_dispatch` on it.
 
 ### Pages
 

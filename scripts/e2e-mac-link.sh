@@ -12,6 +12,8 @@
 # of a microphone, so the grade covers sound too.
 # TAILSCREEN_E2E_EXPECT=FAIL inverts the grade, for a network no call survives:
 # it proves the verdict notices.
+# TAILSCREEN_E2E_SIDE=sharer or viewer runs that side alone, for a call with
+# another machine; see `e2e-calls.sh`, which trades the same files.
 #
 # Needs a debug build (guest auto-approval is compiled out of release),
 # `gstdbuf` (brew install coreutils), Go, and Screen Recording permission.
@@ -28,6 +30,8 @@ TOOLS="${TAILSCREEN_E2E_TOOLS:-$OUT}"
 LOSS="${TAILSCREEN_E2E_LOSS:-0}"
 DELAY="${TAILSCREEN_E2E_DELAY:-0}"
 EXPECT="${TAILSCREEN_E2E_EXPECT:-PASS}"
+SIDES="${TAILSCREEN_E2E_SIDE:-sharer viewer}"
+PEER_WAIT="${TAILSCREEN_E2E_PEER_WAIT:-300}"
 IMPAIRED=""
 if [ "${TAILSCREEN_E2E_TONE:-0}" = 1 ]; then
     export TAILSCREEN_VOICE_TEST_TONE=1 TAILSCREEN_AUTOSTART_MIC=1
@@ -38,6 +42,7 @@ REPORT="$OUT/report.txt"
 PIDS=()
 
 report() { echo "$*" | tee -a "$REPORT"; }
+runs() { [[ " $SIDES " == *" $1 "* ]]; }
 shot() { screencapture -x "$OUT/$1.png" || true; }
 
 cleanup() {
@@ -74,26 +79,41 @@ wait_for() {
     return 1
 }
 
+# wait_path <seconds> <path that must appear>
+wait_path() {
+    local deadline=$((SECONDS + $1))
+    until [ -e "$2" ]; do
+        [ "$SECONDS" -lt "$deadline" ] || return 1
+        sleep 1
+    done
+}
+
 [ -x "$BIN" ] || { echo "no debug build at $BIN; run make build" >&2; exit 2; }
 command -v gstdbuf >/dev/null || { echo "gstdbuf missing: brew install coreutils" >&2; exit 2; }
 
-[ -x "$TOOLS/localderp" ] || (cd "$ROOT/web/viewer" && go build -o "$TOOLS/localderp" ./cmd/localderp)
-"$TOOLS/localderp" -host 127.0.0.1 > "$OUT/relay.log" 2>&1 &
-RELAY=$!
-PIDS+=("$RELAY")
-wait_for 15 "$OUT/relay.log" 'LOCALDERP derpmap=' "$RELAY" || fail "relay"
-MAP="$(sed -nE 's/.*LOCALDERP derpmap=([^ ]+).*/\1/p' "$OUT/relay.log")"
-report "PASS relay"
+RELAY_ARGS=()
+if [ "$SIDES" = "sharer viewer" ]; then
+    [ -x "$TOOLS/localderp" ] || (cd "$ROOT/web/viewer" && go build -o "$TOOLS/localderp" ./cmd/localderp)
+    "$TOOLS/localderp" -host 127.0.0.1 > "$OUT/relay.log" 2>&1 &
+    RELAY=$!
+    PIDS+=("$RELAY")
+    wait_for 15 "$OUT/relay.log" 'LOCALDERP derpmap=' "$RELAY" || fail "relay"
+    MAP="$(sed -nE 's/.*LOCALDERP derpmap=([^ ]+).*/\1/p' "$OUT/relay.log")"
+    # An NSArgumentDomain default, so no setting is written.
+    RELAY_ARGS=(-linkShareRelayURL "$MAP")
+    report "PASS relay"
+fi
 
 # Built before the call: compiling during it would load the machine under test.
 GRADER="$TOOLS/grader"
-if [ ! -x "$GRADER" ]; then
+if runs sharer && [ ! -x "$GRADER" ]; then
     swift build --package-path "$ROOT/Packages/TailscreenKit" --product tailscreen-diagnostics-merge
     cp "$(swift build --package-path "$ROOT/Packages/TailscreenKit" --show-bin-path)/tailscreen-diagnostics-merge" "$GRADER"
 fi
 
-# A static screen starves the encoder, so keep something moving on it.
-[ -x "$TOOLS/motion" ] || cat > "$TOOLS/motion.swift" <<'SWIFT'
+if runs sharer; then
+    # A static screen starves the encoder, so keep something moving on it.
+    [ -x "$TOOLS/motion" ] || cat > "$TOOLS/motion.swift" <<'SWIFT'
 import AppKit
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
@@ -110,22 +130,25 @@ Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
 }
 app.run()
 SWIFT
-[ -x "$TOOLS/motion" ] || swiftc -swift-version 5 "$TOOLS/motion.swift" -o "$TOOLS/motion"
-"$TOOLS/motion" > "$OUT/motion.log" 2>&1 &
-PIDS+=("$!")
+    [ -x "$TOOLS/motion" ] || swiftc -swift-version 5 "$TOOLS/motion.swift" -o "$TOOLS/motion"
+    "$TOOLS/motion" > "$OUT/motion.log" 2>&1 &
+    PIDS+=("$!")
 
-# The relay goes in as an NSArgumentDomain default, so no setting is written.
-TAILSCREEN_INSTANCE=e2e-sharer TAILSCREEN_AUTOSTART_SHARE=link \
-    TAILSCREEN_AUTOSHARE_DISPLAY=1 TAILSCREEN_AUTOSHARE_LINK=1 \
-    TAILSCREEN_APPROVE_GUESTS=1 TAILSCREEN_DEBUG_FEC=1 \
-    TAILSCREEN_DIAGNOSTICS=1 TAILSCREEN_DIAGNOSTICS_EXPORT_DIR="$OUT/diagnostics/sharer" \
-    gstdbuf -oL -eL "$BIN" -linkShareRelayURL "$MAP" > "$OUT/sharer.log" 2>&1 &
-SHARER=$!
-PIDS+=("$SHARER")
-wait_for 120 "$OUT/sharer.log" 'E2E_MARKER shareLink token=' "$SHARER" || fail "capture + link"
-TOKEN="$(sed -nE 's/.*E2E_MARKER shareLink token=([^ ]+).*/\1/p' "$OUT/sharer.log" | head -1)"
-report "PASS capture + link"
-shot "sharing"
+    TAILSCREEN_INSTANCE=e2e-sharer TAILSCREEN_AUTOSTART_SHARE=link \
+        TAILSCREEN_AUTOSHARE_DISPLAY=1 TAILSCREEN_AUTOSHARE_LINK=1 \
+        TAILSCREEN_APPROVE_GUESTS=1 TAILSCREEN_DEBUG_FEC=1 \
+        TAILSCREEN_DIAGNOSTICS=1 TAILSCREEN_DIAGNOSTICS_EXPORT_DIR="$OUT/diagnostics/sharer" \
+        gstdbuf -oL -eL "$BIN" ${RELAY_ARGS[@]+"${RELAY_ARGS[@]}"} > "$OUT/sharer.log" 2>&1 &
+    SHARER=$!
+    PIDS+=("$SHARER")
+    wait_for 120 "$OUT/sharer.log" 'E2E_MARKER shareLink token=' "$SHARER" || fail "capture + link"
+    TOKEN="$(sed -nE 's/.*E2E_MARKER shareLink token=([^ ]+).*/\1/p' "$OUT/sharer.log" | head -1)"
+    report "PASS capture + link"
+    shot "sharing"
+    mkdir -p "$OUT/sharer"
+    echo "$TOKEN" > "$OUT/sharer/token.part"
+    mv "$OUT/sharer/token.part" "$OUT/sharer/token"
+fi
 
 # Before the viewer joins, so the handshake suffers too.
 if [ "$LOSS" != 0 ] || [ "$DELAY" != 0 ]; then
@@ -139,43 +162,53 @@ if [ "$LOSS" != 0 ] || [ "$DELAY" != 0 ]; then
     report "PASS impair network: $MEASURED"
 fi
 
-TAILSCREEN_INSTANCE=e2e-viewer TAILSCREEN_AUTOJOIN_LINK="$TOKEN" TAILSCREEN_DEBUG_FEC=1 \
-    TAILSCREEN_DIAGNOSTICS=1 TAILSCREEN_DIAGNOSTICS_EXPORT_DIR="$OUT/diagnostics/viewer" \
-    gstdbuf -oL -eL "$BIN" -linkShareRelayURL "$MAP" > "$OUT/viewer.log" 2>&1 &
-VIEWER=$!
-PIDS+=("$VIEWER")
-wait_for 60 "$OUT/viewer.log" 'Guest tunnel up' "$VIEWER" || fail "guest tunnel"
-report "PASS guest tunnel"
-wait_for 60 "$OUT/viewer.log" 'E2E_MARKER firstFrame' "$VIEWER" || fail "first decoded frame"
-report "PASS first decoded frame: $(grep -aoE 'firstFrame width=.*' "$OUT/viewer.log" | head -1)"
-shot "viewing-start"
+if runs viewer; then
+    TOKEN="$(cat "$OUT/sharer/token")"
+    [ -n "$TOKEN" ] || fail "the other machine shared no link"
+    TAILSCREEN_INSTANCE=e2e-viewer TAILSCREEN_AUTOJOIN_LINK="$TOKEN" TAILSCREEN_DEBUG_FEC=1 \
+        TAILSCREEN_DIAGNOSTICS=1 TAILSCREEN_DIAGNOSTICS_EXPORT_DIR="$OUT/diagnostics/viewer" \
+        gstdbuf -oL -eL "$BIN" ${RELAY_ARGS[@]+"${RELAY_ARGS[@]}"} > "$OUT/viewer.log" 2>&1 &
+    VIEWER=$!
+    PIDS+=("$VIEWER")
+    wait_for 60 "$OUT/viewer.log" 'Guest tunnel up' "$VIEWER" || fail "guest tunnel"
+    report "PASS guest tunnel"
+    wait_for 60 "$OUT/viewer.log" 'E2E_MARKER firstFrame' "$VIEWER" || fail "first decoded frame"
+    report "PASS first decoded frame: $(grep -aoE 'firstFrame width=.*' "$OUT/viewer.log" | head -1)"
+    shot "viewing-start"
 
-# How busy the machine is, to tell an overloaded runner from a broken app.
-top -l "$((SUSTAIN / 5))" -s 5 -n 12 -o cpu -stats pid,command,cpu,th > "$OUT/load.txt" 2>&1 &
-PIDS+=("$!")
-sleep "$SUSTAIN"
-shot "viewing-end"
-# Where each app is, for a picture that has stopped. Only then: `sample` pauses
-# the app for long enough that a healthy call throws sound away and fails.
-presented() { grep -ac 'presented frame' "$OUT/viewer.log" || true; }
-BEFORE="$(presented)"
-sleep 3 # the viewer logs every 60th frame, about one a second
-if [ "$(presented)" = "$BEFORE" ]; then
-    report "NOTE the picture has stopped; saved both apps' stacks"
-    sample "$VIEWER" 1 -file "$OUT/viewer-stacks.txt" > /dev/null 2>&1 || true
-    sample "$SHARER" 1 -file "$OUT/sharer-stacks.txt" > /dev/null 2>&1 || true
+    # How busy the machine is, to tell an overloaded runner from a broken app.
+    top -l "$((SUSTAIN / 5))" -s 5 -n 12 -o cpu -stats pid,command,cpu,th > "$OUT/load.txt" 2>&1 &
+    PIDS+=("$!")
+    sleep "$SUSTAIN"
+    shot "viewing-end"
+    # Where each app is, for a picture that has stopped. Only then: `sample` pauses
+    # the app for long enough that a healthy call throws sound away and fails.
+    presented() { grep -ac 'presented frame' "$OUT/viewer.log" || true; }
+    BEFORE="$(presented)"
+    sleep 3 # the viewer logs every 60th frame, about one a second
+    if [ "$(presented)" = "$BEFORE" ]; then
+        report "NOTE the picture has stopped; saved both apps' stacks"
+        sample "$VIEWER" 1 -file "$OUT/viewer-stacks.txt" > /dev/null 2>&1 || true
+        ! runs sharer || sample "$SHARER" 1 -file "$OUT/sharer-stacks.txt" > /dev/null 2>&1 || true
+    fi
+    ! runs sharer || kill -0 "$SHARER" 2>/dev/null || fail "sustained: sharer exited"
+    kill -0 "$VIEWER" 2>/dev/null || fail "sustained: viewer exited"
+    if grep -aE 'Receive\(VS\): (denied|sharer stopped|idle)|Client disconnected' "$OUT/viewer.log"; then
+        fail "sustained: session ended"
+    fi
+    report "PASS still connected after ${SUSTAIN}s"
+else
+    wait_for "$PEER_WAIT" "$OUT/sharer.log" 'Viewer approved' "$SHARER" || fail "the other machine never joined"
+    # Stop soon after the viewer does: 15 s of silence is graded as a lost viewer.
+    sleep $((SUSTAIN + 10))
+    kill -0 "$SHARER" 2>/dev/null || fail "sustained: sharer exited"
+    report "PASS the other machine joined"
 fi
-kill -0 "$SHARER" 2>/dev/null || fail "sustained: sharer exited"
-kill -0 "$VIEWER" 2>/dev/null || fail "sustained: viewer exited"
-if grep -aE 'Receive\(VS\): (denied|sharer stopped|idle)|Client disconnected' "$OUT/viewer.log"; then
-    fail "sustained: session ended"
-fi
-report "PASS still connected after ${SUSTAIN}s"
 
 # Only the apps, not their groups: a capture helper killed with its parent
 # would be recorded as a crash. Each app exports on SIGTERM.
-kill -TERM "$SHARER" "$VIEWER"
-for side in sharer viewer; do
+kill -TERM ${SHARER:+"$SHARER"} ${VIEWER:+"$VIEWER"}
+for side in $SIDES; do
     deadline=$((SECONDS + 15))
     until compgen -G "$OUT/diagnostics/$side/*.jsonl" > /dev/null; do
         [ "$SECONDS" -lt "$deadline" ] || fail "diagnostics: $side exported nothing"
@@ -183,6 +216,17 @@ for side in sharer viewer; do
     done
 done
 report "PASS diagnostics exported"
+runs sharer || exit 0
+if ! runs viewer; then
+    wait_path "$PEER_WAIT" "$OUT/peer" || fail "the other machine sent nothing back"
+    sed 's/^/other machine: /' "$OUT/peer/report.txt" | tee -a "$REPORT"
+    cp -r "$OUT/peer/diagnostics/viewer" "$OUT/diagnostics/" || fail "the other machine recorded nothing"
+fi
+# The grader passes a side that recorded no call, having nothing against it.
+jq -e 'select(.event == "hello.ack.sent")' "$OUT"/diagnostics/sharer/*.jsonl > /dev/null \
+    || fail "diagnostics: the sharer recorded no call"
+jq -e 'select(.event == "hello.ack.received")' "$OUT"/diagnostics/viewer/*.jsonl > /dev/null \
+    || fail "diagnostics: the viewer recorded no call"
 
 # The probe shows loopback is lossy, not that this call was on it.
 if [ "$LOSS" != 0 ]; then

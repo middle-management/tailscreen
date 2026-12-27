@@ -13,7 +13,7 @@
 # TAILSCREEN_E2E_EXPECT=FAIL inverts the grade, for a network no call survives:
 # it proves the verdict notices.
 # TAILSCREEN_E2E_SIDE=sharer or viewer runs that side alone, for a call between
-# two machines (`calls.yml`) over the public relays. The two trade files: the
+# two machines (`calls.yml`, `mac-calls.yml`) over the public relays. The two trade files: the
 # viewer needs the sharer's link in $OUT/sharer/token, and the sharer waits for
 # what the viewer recorded in $OUT/peer, then grades both.
 # TAILSCREEN_E2E_RELAY_MAP_URL replaces the public relays.
@@ -27,7 +27,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "$(uname -s)" in
     Linux) HOST=linux EXE="" ;;
     MINGW* | MSYS*) HOST=windows EXE=.exe ;;
-    *) echo "use e2e-mac-link.sh on a Mac" >&2; exit 2 ;;
+    Darwin) exec "$ROOT/scripts/e2e-mac-link.sh" ;;
+    *) echo "unknown system" >&2; exit 2 ;;
 esac
 
 BIN="${TAILSCREEN_BIN:-$ROOT/Apps/linux/.build/debug/tailscreen}"
@@ -41,7 +42,7 @@ DELAY="${TAILSCREEN_E2E_DELAY:-0}"
 EXPECT="${TAILSCREEN_E2E_EXPECT:-PASS}"
 TONE="${TAILSCREEN_E2E_TONE:-0}"
 SIDES="${TAILSCREEN_E2E_SIDE:-sharer viewer}"
-PEER_WAIT="${TAILSCREEN_E2E_PEER_WAIT:-600}"
+PEER_WAIT="${TAILSCREEN_E2E_PEER_WAIT:-300}"
 mkdir -p "$OUT" "$TOOLS"
 REPORT="$OUT/report.txt"
 : > "$REPORT"
@@ -236,7 +237,7 @@ if runs viewer; then
 else
     wait_for "$PEER_WAIT" "$OUT/sharer/joined" "$SHARER" || fail "the other machine never joined"
     # Stop soon after the viewer does: 15 s of silence is graded as a lost viewer.
-    sleep $((SUSTAIN + 5))
+    sleep $((SUSTAIN + 10))
     alive "$SHARER" || fail "sustained: sharer exited"
     report "PASS the other machine joined"
 fi
