@@ -78,11 +78,10 @@ enum TailscreenEntry {
                     Self.signalSources.removeAll()
                     // Before teardown, so the bundle ends with the live call.
                     do {
-                        if let url = try DiagnosticsHost.exportIfRequested() {
-                            TSLogger().log("Diagnostics exported to \(url.path)")
-                        }
+                        try DiagnosticsHost.exportIfRequested()
                     } catch {
-                        TSLogger().log("Diagnostics export failed: \(error)")
+                        FileHandle.standardError.write(
+                            Data("Diagnostics export failed: \(error)\n".utf8))
                     }
                     NotificationCenter.default.post(
                         name: .tailscreenWillTerminateBySignal, object: nil)
