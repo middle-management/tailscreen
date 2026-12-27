@@ -56,8 +56,12 @@ final class LossRecoveryDifferentialTests: XCTestCase {
             } else if roll < 82 {
                 swiftActions = repr(swiftScheduler.tick(nowNs: nowNs))
                 goActions = goScheduler.tick(nowNs: nowNs)
+            } else if roll < 86, !openGaps.isEmpty {
+                // A retransmit landed, possibly after the gap was abandoned.
+                let seq = openGaps.remove(at: rng.next(upTo: openGaps.count))
+                swiftActions = repr(swiftScheduler.observe(seq: seq, nowNs: nowNs))
+                goActions = goScheduler.observe(seq: seq, nowNs: nowNs)
             } else if roll < 87, !openGaps.isEmpty {
-                // A retransmit landed.
                 let seq = openGaps.remove(at: rng.next(upTo: openGaps.count))
                 swiftScheduler.cancelGap(seq: seq)
                 goScheduler.cancelGap(seq: seq)

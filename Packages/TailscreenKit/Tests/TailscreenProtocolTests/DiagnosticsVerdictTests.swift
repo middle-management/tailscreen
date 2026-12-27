@@ -216,6 +216,17 @@ final class DiagnosticsVerdictTests: XCTestCase {
         ])
     }
 
+    /// Residual loss stays low while this happens, so nothing else catches it.
+    func testLossAnsweredWithWholePicturesFails() {
+        let flood = DiagnosticsVerdict.evaluate([
+            bundle("a", viewer(transport: ["plis_sent": 30, "loss_q8": 0]))
+        ])
+        XCTAssertEqual(
+            failures(flood), ["the picture kept having to be sent again in full in 12 of 12 windows"])
+        let normal = DiagnosticsVerdict.evaluate([bundle("a", viewer(transport: ["plis_sent": 1]))])
+        XCTAssertEqual(normal.findings, [])
+    }
+
     func testLagIsJudgedFromTheSharersMeasurement() {
         XCTAssertEqual(
             failures(gradeRoundTrips([0, 640, 610, 700])),

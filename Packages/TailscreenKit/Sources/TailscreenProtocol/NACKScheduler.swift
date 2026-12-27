@@ -26,6 +26,7 @@ public struct NACKScheduler: Sendable {
     private struct Gap {
         let firstSeenNs: UInt64
         var attempts: Int = 0
+        var firstNackNs: UInt64 = 0
         var lastNackNs: UInt64 = 0
         /// How many *newer* packets have arrived since the gap opened. Reaching
         /// `reorderPacketTolerance` makes the gap NACK-eligible even before the
@@ -53,8 +54,9 @@ public struct NACKScheduler: Sendable {
     /// Floor on the re-NACK interval; the effective interval is
     /// `max(1.5 × RTT, reNackFloorNs)`.
     public let reNackFloorNs: UInt64
-    /// A gap older than this is abandoned to a PLI regardless of attempts —
-    /// it's aged past the server's retransmit ring, so a NACK can't be served.
+    /// A gap older than this is abandoned to a PLI regardless of attempts.
+    /// Defaults to the reorder buffer's hold: past that a retransmit is no
+    /// use, and waiting on for one only prolongs the damage.
     public let ringWindowNs: UInt64
     /// Global cap on NACK datagrams per second.
     public let maxNacksPerSecond: Int
@@ -64,8 +66,15 @@ public struct NACKScheduler: Sendable {
 
     // MARK: State
 
+    /// Caps one RTT sample, and so how long an abandoned gap is worth
+    /// remembering.
+    private static let maxRTTSampleNs: UInt64 = 2_000_000_000
+
     private var highestSeq: UInt16?
     private var gaps: [UInt16: Gap] = [:]
+    /// First-NACK times of abandoned gaps. On a link slower than the estimate
+    /// every reply lands here, so this is the only way to learn its RTT.
+    private var abandonedNacksNs: [UInt16: UInt64] = [:]
     private var rttNs: UInt64
     /// Timestamps of recent NACK datagrams, for the per-second rate cap.
     private var nackStampsNs: [UInt64] = []
@@ -81,7 +90,7 @@ public struct NACKScheduler: Sendable {
         reorderPacketTolerance: Int = NACKScheduler.defaultReorderPacketTolerance,
         maxAttempts: Int = 3,
         reNackFloorNs: UInt64 = 40_000_000,
-        ringWindowNs: UInt64 = 1_000_000_000,
+        ringWindowNs: UInt64 = TransportTuning.reorderGapHoldNs,
         maxNacksPerSecond: Int = 50,
         maxGaps: Int = 256,
         initialRTTNs: UInt64 = 60_000_000
@@ -121,10 +130,15 @@ public struct NACKScheduler: Sendable {
         let forward = seq &- highest
         if forward == 0 || forward > UInt16(1 << 15) {
             // Duplicate or old straggler (possibly a served retransmit) — if
-            // it fills a tracked gap, clear it and take an RTT sample; the
-            // fill also counts toward the FEC arm's raw loss.
-            if let filled = gaps.removeValue(forKey: seq), filled.attempts > 0, filled.lastNackNs != 0 {
-                updateRTTSample(nowNs &- filled.lastNackNs)
+            // it answers a NACK, take an RTT sample and count it toward the
+            // FEC arm's raw loss. Timed from the FIRST NACK: nothing says
+            // which one it answers, and guessing too short floods a slow link.
+            let filled = gaps.removeValue(forKey: seq)
+            let askedNs =
+                filled.map { $0.attempts > 0 ? $0.firstNackNs : nil }
+                ?? abandonedNacksNs.removeValue(forKey: seq)
+            if let askedNs {
+                updateRTTSample(nowNs &- askedNs)
                 nackRecoveredCount += 1
             }
             return evaluate(nowNs: nowNs)
@@ -136,6 +150,7 @@ public struct NACKScheduler: Sendable {
         // nor keyframe.
         if Int(forward) > maxGaps {
             gaps.removeAll()
+            abandonedNacksNs.removeAll()
             highestSeq = seq
             return [.sendPLI]
         }
@@ -162,7 +177,7 @@ public struct NACKScheduler: Sendable {
     /// 7/8 old + 1/8 new), clamped to a sane band. Drives `reNackInterval`, so
     /// the re-NACK cadence adapts to the real path instead of the init default.
     private mutating func updateRTTSample(_ sampleNs: UInt64) {
-        let clamped = min(2_000_000_000, max(1_000_000, sampleNs))
+        let clamped = min(Self.maxRTTSampleNs, max(1_000_000, sampleNs))
         rttNs = (rttNs &* 7 &+ clamped) / 8
     }
 
@@ -178,6 +193,7 @@ public struct NACKScheduler: Sendable {
     /// the RTT EMA. No-op for an untracked seq.
     public mutating func cancelGap(seq: UInt16) {
         gaps.removeValue(forKey: seq)
+        abandonedNacksNs.removeValue(forKey: seq)
     }
 
     /// Account for one FEC-recovered packet: clear its gap (no RTT sample)
@@ -187,7 +203,7 @@ public struct NACKScheduler: Sendable {
     /// re-open a gap for it and burn a spurious NACK. Otherwise identical to
     /// `observe`'s bookkeeping.
     public mutating func noteRecovered(seq: UInt16, nowNs: UInt64) {
-        gaps.removeValue(forKey: seq)
+        cancelGap(seq: seq)
         guard let highest = highestSeq else { return }
         let forward = seq &- highest
         guard forward != 0, forward <= UInt16(1 << 15) else { return }  // behind/duplicate
@@ -225,21 +241,27 @@ public struct NACKScheduler: Sendable {
         var toNack: [UInt16] = []
         var abandon = false
         let reNackInterval = max(reNackFloorNs, rttNs + rttNs / 2)
+        abandonedNacksNs = abandonedNacksNs.filter { nowNs &- $0.value < Self.maxRTTSampleNs }
 
         for seq in Array(gaps.keys) {
             guard let gap = gaps[seq] else { continue }
-            let agedOut = nowNs &- gap.firstSeenNs >= ringWindowNs
-            if agedOut || gap.attempts >= maxAttempts {
+            let ageNs = nowNs &- gap.firstSeenNs
+            let dueAgain = nowNs &- gap.lastNackNs >= reNackInterval
+            if ageNs >= ringWindowNs || (gap.attempts >= maxAttempts && dueAgain) {
                 gaps.removeValue(forKey: seq)
+                if gap.attempts > 0, abandonedNacksNs.count < maxGaps {
+                    abandonedNacksNs[seq] = gap.firstNackNs
+                }
                 abandon = true
                 continue
             }
-            let ageEligible = nowNs &- gap.firstSeenNs >= reorderToleranceNs
+            let ageEligible = ageNs >= reorderToleranceNs
             let countEligible = gap.newerSeen >= reorderPacketTolerance
             guard ageEligible || countEligible else { continue }
-            let firstAttempt = gap.attempts == 0
-            let dueAgain = nowNs &- gap.lastNackNs >= reNackInterval
-            if firstAttempt || dueAgain {
+            // The first NACK always goes out, however slow the link seems:
+            // its reply is what corrects a wrong estimate.
+            let canArriveInTime = ageNs + rttNs < ringWindowNs
+            if gap.attempts == 0 || (gap.attempts < maxAttempts && dueAgain && canArriveInTime) {
                 toNack.append(seq)
             }
         }
@@ -250,6 +272,7 @@ public struct NACKScheduler: Sendable {
             // as attempted, or the tail beyond 16 burns all 3 attempts unsent.
             let onWire = Self.fciCappedSeqs(toNack)
             for seq in onWire {
+                if gaps[seq]?.attempts == 0 { gaps[seq]?.firstNackNs = nowNs }
                 gaps[seq]?.attempts += 1
                 gaps[seq]?.lastNackNs = nowNs
             }

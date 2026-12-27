@@ -51,6 +51,9 @@ public enum DiagnosticsVerdict {
         public var warnShare = 0.10
         /// Residual loss (after recovery) that makes one window bad, in percent.
         public var lossPercent = 3.0
+        /// Keyframe requests that make one 5 s window bad: loss is being
+        /// answered with whole pictures instead of repairs.
+        public var keyframeRequestsPerWindow: Int64 = 5
         public var rttFailMs: Int64 = 500
         public var rttWarnMs: Int64 = 250
         public var firstFrameWarnMs: Int64 = 5_000
@@ -293,6 +296,10 @@ public enum DiagnosticsVerdict {
             gradeShare(
                 windows, .video, side, "over \(Int(lossPercent))% of video was lost for good"
             ) { Double($0.int("loss_q8") ?? 0) * 100 / 255 > lossPercent }
+            let requestLimit = limits.keyframeRequestsPerWindow
+            gradeShare(
+                windows, .video, side, "the picture kept having to be sent again in full"
+            ) { ($0.int("plis_sent") ?? 0) >= requestLimit }
             let quiet = windows.filter { $0.int("video_packets") == 0 }.count
             if Double(quiet) / Double(windows.count) >= limits.failShare {
                 notJudged.append(

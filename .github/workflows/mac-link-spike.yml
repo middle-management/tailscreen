@@ -64,6 +64,13 @@ jobs:
           TAILSCREEN_E2E_LOSS: '3'
           TAILSCREEN_E2E_DELAY: '40'
         run: ./scripts/e2e-mac-link.sh
+      - name: Slow network, must still be good
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/slow
+          TAILSCREEN_E2E_LOSS: '3'
+          TAILSCREEN_E2E_DELAY: '100'
+        run: ./scripts/e2e-mac-link.sh
       - name: Hopeless network, must be graded bad
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
@@ -77,7 +84,7 @@ jobs:
         run: |
           {
             sw_vers
-            for network in clean lossy hopeless; do
+            for network in clean lossy slow hopeless; do
               echo "### $network"
               echo '```'
               cat "$RUNNER_TEMP/mac-link/$network/report.txt" || echo "no report"

@@ -133,8 +133,10 @@ and new peers degrades to plain PLI (wire details on the
   sequence space, tolerates reordering, and requests exactly the missing
   packets; the sharer answers from a bounded `RetransmitBuffer` of
   recently-sent packets (templates shared across viewers — only header
-  bytes differ) under a per-viewer token budget. Gaps that age out or blow
-  the budget fall back to PLI.
+  bytes differ) under a per-viewer token budget. Repeats are paced by the
+  round trip measured from earlier repairs, and stop once an answer could
+  no longer arrive in time. Gaps that age out or blow the budget fall back
+  to PLI.
 - **Receiver feedback.** Each viewer reports loss fraction, jitter, and an
   RTT echo about once a second (`RRAccounting` on the viewer counts
   first-arrivals only, so retransmits don't distort the numbers). The

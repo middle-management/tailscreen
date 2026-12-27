@@ -88,7 +88,7 @@ func TestSchedulerGapAgedPastRingWindowFallsBackToPLI(t *testing.T) {
 	s := defaultScheduler()
 	s.Observe(0, 0)
 	s.Observe(3, 0) // gaps 1, 2
-	expectPLI(t, s.Tick(1100*nsMs))
+	expectPLI(t, s.Tick(300*nsMs))
 	if s.HasOpenGaps() {
 		t.Fatal("aged-out gaps must not stay tracked")
 	}
@@ -141,12 +141,50 @@ func TestSchedulerPacketCountToleranceMakesGapEligibleEarly(t *testing.T) {
 }
 
 func TestSchedulerRTTWidensReNackInterval(t *testing.T) {
-	slow := NewNACKScheduler(NACKSchedulerConfig{InitialRTTNs: 400_000_000}) // reNack = 600 ms
+	slow := NewNACKScheduler(NACKSchedulerConfig{InitialRTTNs: 100_000_000}) // reNack = 150 ms
 	slow.Observe(0, 0)
 	slow.Observe(2, 0)
 	expectNACK(t, slow.Tick(20*nsMs), []uint16{1})
-	expectEmpty(t, slow.Tick(300*nsMs), "a 400 ms-RTT scheduler holds where a 60 ms one would re-NACK")
-	expectNACK(t, slow.Tick(640*nsMs), []uint16{1})
+	expectEmpty(t, slow.Tick(160*nsMs), "a 100 ms-RTT scheduler holds where a 60 ms one would re-NACK")
+	expectNACK(t, slow.Tick(170*nsMs), []uint16{1})
+}
+
+// TS-NCK-009, on a link slower than the initial estimate.
+func TestSchedulerReplyIsTimedFromTheFirstNACK(t *testing.T) {
+	s := defaultScheduler()
+	s.Observe(0, 0)
+	s.Observe(2, 0)
+	expectNACK(t, s.Tick(20*nsMs), []uint16{1})
+	expectNACK(t, s.Tick(110*nsMs), []uint16{1})
+	s.Observe(1, 220*nsMs)
+	if got := s.RTTEstimateNs(); got != 77_500_000 { // (60·7 + 200) / 8
+		t.Fatalf("RTT = %d, want 77.5 ms", got)
+	}
+}
+
+func TestSchedulerReplyAfterGivingUpStillTeachesTheRTT(t *testing.T) {
+	s := defaultScheduler()
+	s.Observe(0, 0)
+	s.Observe(2, 0)
+	expectNACK(t, s.Tick(20*nsMs), []uint16{1})
+	expectPLI(t, s.Tick(300*nsMs))
+	s.Observe(1, 820*nsMs)
+	if got := s.RTTEstimateNs(); got != 152_500_000 { // (60·7 + 800) / 8
+		t.Fatalf("RTT = %d, want 152.5 ms", got)
+	}
+	s.Observe(1, 900*nsMs) // a second copy is not a second loss
+	if got := s.DrainNackRecovered(); got != 1 {
+		t.Fatalf("drained %d recoveries, want 1", got)
+	}
+}
+
+func TestSchedulerNoRepeatThatCouldNotArriveInTime(t *testing.T) {
+	s := NewNACKScheduler(NACKSchedulerConfig{InitialRTTNs: 180_000_000}) // reNack = 270 ms
+	s.Observe(0, 0)
+	s.Observe(2, 0)
+	expectNACK(t, s.Tick(20*nsMs), []uint16{1})
+	expectEmpty(t, s.Tick(295*nsMs), "due, but the reply would miss the reorder hold")
+	expectPLI(t, s.Tick(300*nsMs))
 }
 
 func TestSchedulerFCICappedSeqsBoundsToSixteenGroups(t *testing.T) {

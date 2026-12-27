@@ -34,9 +34,10 @@ type NACKSchedulerConfig struct {
 	// ReNackFloorNs floors the re-NACK interval; the effective interval is
 	// max(1.5 × RTT, floor).
 	ReNackFloorNs uint64
-	// RingWindowNs abandons a gap older than this regardless of attempts —
-	// it has aged past the sender's retransmit ring (TS-NCK-005) and a NACK
-	// cannot be served.
+	// RingWindowNs abandons a gap older than this regardless of attempts.
+	// Defaults to ReorderGapHold: past that a retransmit is no use, and
+	// waiting on for one only prolongs the damage. Raise it along with a
+	// longer reorder hold.
 	RingWindowNs uint64
 	// MaxNacksPerSecond caps NACK datagrams per second.
 	MaxNacksPerSecond int
@@ -55,6 +56,10 @@ const (
 	DefaultReorderPacketTolerance = 3
 )
 
+// maxRTTSampleNs caps one RTT sample, and so how long an abandoned gap is
+// worth remembering.
+const maxRTTSampleNs = 2_000_000_000
+
 func (c NACKSchedulerConfig) withDefaults() NACKSchedulerConfig {
 	if c.ReorderToleranceNs == 0 {
 		c.ReorderToleranceNs = DefaultReorderToleranceNs
@@ -69,7 +74,7 @@ func (c NACKSchedulerConfig) withDefaults() NACKSchedulerConfig {
 		c.ReNackFloorNs = 40_000_000
 	}
 	if c.RingWindowNs == 0 {
-		c.RingWindowNs = 1_000_000_000
+		c.RingWindowNs = uint64(ReorderGapHold)
 	}
 	if c.MaxNacksPerSecond == 0 {
 		c.MaxNacksPerSecond = 50
@@ -86,6 +91,7 @@ func (c NACKSchedulerConfig) withDefaults() NACKSchedulerConfig {
 type nackGap struct {
 	firstSeenNs uint64
 	attempts    int
+	firstNackNs uint64
 	lastNackNs  uint64
 	// newerSeen counts newer packets arrived since the gap opened; reaching
 	// ReorderPacketTolerance makes the gap eligible before the time
@@ -108,7 +114,11 @@ type NACKScheduler struct {
 	highestSeq uint16
 	hasHighest bool
 	gaps       map[uint16]*nackGap
-	rttNs      uint64
+	// abandonedNacksNs holds the first-NACK times of abandoned gaps. On a
+	// link slower than the estimate every reply lands here, so this is the
+	// only way to learn its RTT.
+	abandonedNacksNs map[uint16]uint64
+	rttNs            uint64
 	// nackStampsNs holds recent NACK send times for the per-second cap.
 	nackStampsNs []uint64
 	// nackRecoveredCount counts gaps that were NACKed and later filled — link
@@ -122,9 +132,10 @@ type NACKScheduler struct {
 func NewNACKScheduler(cfg NACKSchedulerConfig) *NACKScheduler {
 	c := cfg.withDefaults()
 	return &NACKScheduler{
-		cfg:   c,
-		gaps:  make(map[uint16]*nackGap),
-		rttNs: c.InitialRTTNs,
+		cfg:              c,
+		gaps:             make(map[uint16]*nackGap),
+		abandonedNacksNs: make(map[uint16]uint64),
+		rttNs:            c.InitialRTTNs,
 	}
 }
 
@@ -164,16 +175,21 @@ func (s *NACKScheduler) Observe(seq uint16, nowNs uint64) []NACKAction {
 	forward := seq - s.highestSeq // wrap-safe forward distance mod 2^16
 	if forward == 0 || forward > 1<<15 {
 		// A duplicate or an old straggler — possibly a served retransmit. If
-		// it fills a tracked gap that was actually NACKed, the fill is a
-		// genuine recovery: it gives an RTT sample (the NACK→retransmit round
-		// trip) and counts toward the raw-loss signal. A gap that fills
-		// before any NACK fired was pure reordering and counts as neither.
+		// it answers a NACK, it gives an RTT sample and counts toward the
+		// raw-loss signal. A gap that fills before any NACK fired was pure
+		// reordering and counts as neither. Timed from the FIRST NACK:
+		// nothing says which one it answers, and guessing too short floods a
+		// slow link (TS-NCK-009).
+		askedNs, asked := s.abandonedNacksNs[seq]
 		if filled, ok := s.gaps[seq]; ok {
+			askedNs, asked = filled.firstNackNs, filled.attempts > 0
 			delete(s.gaps, seq)
-			if filled.attempts > 0 && filled.lastNackNs != 0 {
-				s.updateRTTSample(nowNs - filled.lastNackNs)
-				s.nackRecoveredCount++
-			}
+		} else {
+			delete(s.abandonedNacksNs, seq)
+		}
+		if asked {
+			s.updateRTTSample(nowNs - askedNs)
+			s.nackRecoveredCount++
 		}
 		return s.evaluate(nowNs)
 	}
@@ -184,6 +200,7 @@ func (s *NACKScheduler) Observe(seq uint16, nowNs uint64) []NACKAction {
 	// a wide gap yields neither NACK nor keyframe and the stream freezes.
 	if int(forward) > s.cfg.MaxGaps {
 		s.gaps = make(map[uint16]*nackGap)
+		s.abandonedNacksNs = make(map[uint16]uint64)
 		s.highestSeq = seq
 		return []NACKAction{{PLI: true}}
 	}
@@ -217,6 +234,7 @@ func (s *NACKScheduler) Tick(nowNs uint64) []NACKAction {
 // sequence number.
 func (s *NACKScheduler) CancelGap(seq uint16) {
 	delete(s.gaps, seq)
+	delete(s.abandonedNacksNs, seq)
 }
 
 // NoteRecovered accounts for one FEC-recovered packet: its gap clears with no
@@ -227,7 +245,7 @@ func (s *NACKScheduler) CancelGap(seq uint16) {
 // already-recovered seq and burn a spurious NACK. Sequence numbers genuinely
 // skipped between the old highest and the recovery still open gaps.
 func (s *NACKScheduler) NoteRecovered(seq uint16, nowNs uint64) {
-	delete(s.gaps, seq)
+	s.CancelGap(seq)
 	if !s.hasHighest {
 		return
 	}
@@ -259,8 +277,8 @@ func (s *NACKScheduler) updateRTTSample(sampleNs uint64) {
 	if clamped < 1_000_000 {
 		clamped = 1_000_000
 	}
-	if clamped > 2_000_000_000 {
-		clamped = 2_000_000_000
+	if clamped > maxRTTSampleNs {
+		clamped = maxRTTSampleNs
 	}
 	s.rttNs = (s.rttNs*7 + clamped) / 8
 }
@@ -276,19 +294,32 @@ func (s *NACKScheduler) evaluate(nowNs uint64) []NACKAction {
 		reNackInterval = s.cfg.ReNackFloorNs
 	}
 
+	for seq, askedNs := range s.abandonedNacksNs {
+		if nowNs-askedNs >= maxRTTSampleNs {
+			delete(s.abandonedNacksNs, seq)
+		}
+	}
+
 	for seq, gap := range s.gaps {
-		agedOut := nowNs-gap.firstSeenNs >= s.cfg.RingWindowNs
-		if agedOut || gap.attempts >= s.cfg.MaxAttempts {
+		ageNs := nowNs - gap.firstSeenNs
+		dueAgain := nowNs-gap.lastNackNs >= reNackInterval
+		if ageNs >= s.cfg.RingWindowNs || (gap.attempts >= s.cfg.MaxAttempts && dueAgain) {
 			delete(s.gaps, seq)
+			if gap.attempts > 0 && len(s.abandonedNacksNs) < s.cfg.MaxGaps {
+				s.abandonedNacksNs[seq] = gap.firstNackNs
+			}
 			abandon = true
 			continue
 		}
-		ageEligible := nowNs-gap.firstSeenNs >= s.cfg.ReorderToleranceNs
+		ageEligible := ageNs >= s.cfg.ReorderToleranceNs
 		countEligible := gap.newerSeen >= s.cfg.ReorderPacketTolerance
 		if !ageEligible && !countEligible {
 			continue
 		}
-		if gap.attempts == 0 || nowNs-gap.lastNackNs >= reNackInterval {
+		// The first NACK always goes out, however slow the link seems: its
+		// reply is what corrects a wrong estimate.
+		canArriveInTime := ageNs+s.rttNs < s.cfg.RingWindowNs
+		if gap.attempts == 0 || (gap.attempts < s.cfg.MaxAttempts && dueAgain && canArriveInTime) {
 			toNack = append(toNack, seq)
 		}
 	}
@@ -302,6 +333,9 @@ func (s *NACKScheduler) evaluate(nowNs uint64) []NACKAction {
 		onWire := FCICappedSeqs(toNack, 16)
 		for _, seq := range onWire {
 			if gap, ok := s.gaps[seq]; ok {
+				if gap.attempts == 0 {
+					gap.firstNackNs = nowNs
+				}
 				gap.attempts++
 				gap.lastNackNs = nowNs
 			}

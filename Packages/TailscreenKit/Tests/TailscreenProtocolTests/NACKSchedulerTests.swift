@@ -44,7 +44,7 @@ final class NACKSchedulerTests: XCTestCase {
         var sched = NACKScheduler()
         _ = sched.observe(seq: 0, nowNs: 0)
         _ = sched.observe(seq: 3, nowNs: 0)  // gaps 1,2
-        XCTAssertEqual(sched.tick(nowNs: 1_100 * ms), [.sendPLI])  // older than 1s ring window
+        XCTAssertEqual(sched.tick(nowNs: 300 * ms), [.sendPLI])  // the reorder buffer has let go
         XCTAssertFalse(sched.hasOpenGaps)
     }
 
@@ -91,13 +91,108 @@ final class NACKSchedulerTests: XCTestCase {
     }
 
     func testRTTWidensReNackInterval() {
-        var slow = NACKScheduler(initialRTTNs: 400_000_000)  // reNack = 600 ms
+        var slow = NACKScheduler(initialRTTNs: 100_000_000)  // reNack = 150 ms
         _ = slow.observe(seq: 0, nowNs: 0)
         _ = slow.observe(seq: 2, nowNs: 0)
         XCTAssertEqual(slow.tick(nowNs: 20 * ms), [.sendNACK([1])])
-        // A 60ms-RTT scheduler would already re-NACK at 300ms; this holds until 620ms.
-        XCTAssertTrue(slow.tick(nowNs: 300 * ms).isEmpty)
-        XCTAssertEqual(slow.tick(nowNs: 640 * ms), [.sendNACK([1])])
+        // A 60ms-RTT scheduler would re-NACK at 110ms; this holds until 170ms.
+        XCTAssertTrue(slow.tick(nowNs: 160 * ms).isEmpty)
+        XCTAssertEqual(slow.tick(nowNs: 170 * ms), [.sendNACK([1])])
+    }
+
+    // MARK: - Links slower than the initial estimate
+
+    /// A 60 ms estimate on a 200 ms link repeats itself before the reply can
+    /// land; timing that reply from the repeat would keep the estimate short.
+    func testAReplyIsTimedFromTheFirstNACK() {
+        var sched = NACKScheduler(initialRTTNs: 60_000_000)
+        _ = sched.observe(seq: 0, nowNs: 0)
+        _ = sched.observe(seq: 2, nowNs: 0)
+        XCTAssertEqual(sched.tick(nowNs: 20 * ms), [.sendNACK([1])])
+        XCTAssertEqual(sched.tick(nowNs: 110 * ms), [.sendNACK([1])])
+        _ = sched.observe(seq: 1, nowNs: 220 * ms)
+        XCTAssertEqual(sched.rttEstimateNs, 77_500_000)  // (60·7 + 200) / 8
+    }
+
+    func testAReplyAfterGivingUpStillTeachesTheRTT() {
+        var sched = NACKScheduler(initialRTTNs: 60_000_000)
+        _ = sched.observe(seq: 0, nowNs: 0)
+        _ = sched.observe(seq: 2, nowNs: 0)
+        XCTAssertEqual(sched.tick(nowNs: 20 * ms), [.sendNACK([1])])
+        XCTAssertEqual(sched.tick(nowNs: 300 * ms), [.sendPLI])
+        _ = sched.observe(seq: 1, nowNs: 820 * ms)
+        XCTAssertEqual(sched.rttEstimateNs, 152_500_000)  // (60·7 + 800) / 8
+        XCTAssertEqual(sched.drainNackRecovered(), 1, "it was link loss, which the FEC arm needs")
+        _ = sched.observe(seq: 1, nowNs: 900 * ms)
+        XCTAssertEqual(sched.drainNackRecovered(), 0, "a second copy is not a second loss")
+    }
+
+    func testTheLastNACKIsGivenTimeToBeAnswered() {
+        var sched = NACKScheduler(maxAttempts: 1, initialRTTNs: 60_000_000)
+        _ = sched.observe(seq: 0, nowNs: 0)
+        _ = sched.observe(seq: 2, nowNs: 0)
+        XCTAssertEqual(sched.tick(nowNs: 20 * ms), [.sendNACK([1])])
+        XCTAssertTrue(sched.tick(nowNs: 100 * ms).isEmpty)
+        XCTAssertEqual(sched.tick(nowNs: 110 * ms), [.sendPLI])
+    }
+
+    /// Asked once to keep measuring, not again for a reply that would miss
+    /// the reorder buffer's hold, and no longer than that hold for the PLI.
+    func testNoRepeatThatCouldNotArriveInTime() {
+        var sched = NACKScheduler(initialRTTNs: 180_000_000)  // reNack = 270 ms
+        _ = sched.observe(seq: 0, nowNs: 0)
+        _ = sched.observe(seq: 2, nowNs: 0)
+        XCTAssertEqual(sched.tick(nowNs: 20 * ms), [.sendNACK([1])])
+        XCTAssertTrue(sched.tick(nowNs: 295 * ms).isEmpty)
+        XCTAssertEqual(sched.tick(nowNs: 300 * ms), [.sendPLI])
+    }
+
+    /// One minute at 100 packets/s and 3% loss, each NACK answered one RTT later.
+    private func simulate(rttMs: UInt64) -> (lost: Int, requested: Int, plis: Int, estimateMs: UInt64) {
+        var sched = NACKScheduler()
+        var rng: UInt64 = 7
+        var replies: [(at: UInt64, seq: UInt16)] = []
+        var lost = 0
+        var requested = 0
+        var plis = 0
+        for t in 0..<UInt64(60_000) {
+            var actions: [NACKAction] = []
+            for reply in replies where reply.at == t {
+                actions += sched.observe(seq: reply.seq, nowNs: t * ms)
+            }
+            replies.removeAll { $0.at <= t }
+            if t % 10 == 0 {
+                rng = rng &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                if (rng >> 33) % 100 < 3 {
+                    lost += 1
+                } else {
+                    actions += sched.observe(seq: UInt16(t / 10), nowNs: t * ms)
+                }
+            }
+            actions += sched.tick(nowNs: t * ms)
+            for action in actions {
+                switch action {
+                case .sendNACK(let seqs):
+                    requested += seqs.count
+                    replies += seqs.map { (at: t + rttMs, seq: $0) }
+                case .sendPLI: plis += 1
+                }
+            }
+        }
+        return (lost, requested, plis, sched.rttEstimateNs / ms)
+    }
+
+    func testEachLossIsRequestedAboutOnceWhateverTheRTT() {
+        for rttMs: UInt64 in [20, 40, 85, 120, 150, 200, 270, 800] {
+            let run = simulate(rttMs: rttMs)
+            XCTAssertGreaterThan(run.lost, 100)
+            XCTAssertLessThan(
+                Double(run.requested), Double(run.lost) * 1.1, "\(rttMs) ms: \(run)")
+            XCTAssertGreaterThan(run.estimateMs, rttMs * 9 / 10, "\(rttMs) ms: \(run)")
+            if rttMs < 280 {
+                XCTAssertEqual(run.plis, 0, "\(rttMs) ms is repairable in time: \(run)")
+            }
+        }
     }
 
     /// 20 isolated missing seqs → 20 FCI groups; capped to 16.
