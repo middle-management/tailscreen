@@ -24,5 +24,9 @@ done
 rm -rf "$INTO" "$INTO.part"
 mkdir -p "$INTO.part"
 get "$url" -o "$INTO.zip"
-unzip -q "$INTO.zip" -d "$INTO.part"
+if command -v unzip > /dev/null; then
+    unzip -q "$INTO.zip" -d "$INTO.part"
+else # Git Bash has none, but Windows' own tar reads zip files.
+    "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$INTO.zip" -C "$INTO.part"
+fi
 mv "$INTO.part" "$INTO"

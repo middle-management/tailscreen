@@ -17,15 +17,38 @@ inputs:
 runs:
   using: composite
   steps:
+    # The jobs get here minutes apart, and a share gives up on a viewer who
+    # does not come.
+    - name: Prepare
+      shell: bash
+      env:
+        CALL: ${{ inputs.call }}
+      run: |
+        mkdir -p ".e2e-cross/$CALL/ready"
+        touch ".e2e-cross/$CALL/ready/ready"
+        # Sent back even if the viewer never starts, so that the sharer need not wait.
+        echo "FAIL before the call began" > ".e2e-cross/$CALL/report.txt"
+    - name: Tell the other machine to share
+      if: inputs.side == 'viewer'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.call }}-ready-${{ github.run_attempt }}
+        include-hidden-files: true
+        path: .e2e-cross/${{ inputs.call }}/ready
+        if-no-files-found: error
+        retention-days: 1
     # In the background, because the link has to leave while the share is up.
     - name: Share a screen
       if: inputs.side == 'sharer'
       shell: bash
       env:
         CALL: ${{ inputs.call }}
+        PEER: ${{ inputs.peer }}
+        GH_TOKEN: ${{ github.token }}
         TAILSCREEN_E2E_SIDE: sharer
         TAILSCREEN_E2E_TONE: '1'
       run: |
+        ./scripts/e2e-wait-artifact.sh "$CALL-ready-$GITHUB_RUN_ATTEMPT" ".e2e-cross/$CALL/viewer-ready" "$PEER"
         export TAILSCREEN_E2E_DIR="$PWD/.e2e-cross/$CALL"
         mkdir -p "$TAILSCREEN_E2E_DIR/link"
         (
@@ -57,7 +80,6 @@ runs:
         TAILSCREEN_E2E_SIDE: viewer
         TAILSCREEN_E2E_TONE: '1'
       run: |
-        mkdir -p ".e2e-cross/$CALL"
         ./scripts/e2e-wait-artifact.sh "$CALL-link-$GITHUB_RUN_ATTEMPT" ".e2e-cross/$CALL/sharer" "$PEER"
         TAILSCREEN_E2E_DIR="$PWD/.e2e-cross/$CALL" ./scripts/e2e-calls.sh
     - name: Send what the viewer recorded
