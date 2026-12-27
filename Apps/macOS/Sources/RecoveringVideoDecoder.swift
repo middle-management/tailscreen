@@ -59,6 +59,12 @@ final class RecoveringVideoDecoder: @unchecked Sendable {
         wire(worker, generation: 0)
     }
 
+    /// Dropped with frames still in flight, VideoToolbox would call back into a
+    /// freed decoder. Harmless after `shutdown`.
+    deinit {
+        Self.discard(worker) {}
+    }
+
     func setParameterSets(_ params: CodecParameterSets) {
         parameterSets = params
         worker.setParameterSets(params)

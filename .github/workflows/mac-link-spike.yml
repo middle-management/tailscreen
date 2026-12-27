@@ -85,6 +85,17 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Voice playback and video decoding
         run: cd Apps/macOS && swift test --skip-build --filter 'VoicePlaybackTests|VoiceChannelTests|RecoveringVideoDecoderTests|VideoCodecTests|ViewerSessionAdapterTests'
+      - name: Drop a decoder with frames in flight, ten times
+        if: ${{ !cancelled() }}
+        run: |
+          cd Apps/macOS
+          for _ in $(seq 10); do swift test --skip-build --filter testAdapterDecodesRealFrameToPixelBufferBox; done
+      - name: Collect crash reports
+        if: failure()
+        run: |
+          sleep 10
+          mkdir -p "$RUNNER_TEMP/mac-link/crashes"
+          cp ~/Library/Logs/DiagnosticReports/*.ips "$RUNNER_TEMP/mac-link/crashes/" 2>/dev/null || true
       - name: Clean network, both sides talking
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
@@ -134,6 +145,7 @@ jobs:
             ${{ runner.temp }}/mac-link/*/*.log
             ${{ runner.temp }}/mac-link/*/*.png
             ${{ runner.temp }}/mac-link/*/*.txt
+            ${{ runner.temp }}/mac-link/crashes/**
             ${{ runner.temp }}/mac-link/*/diagnostics/**
           if-no-files-found: warn
           retention-days: 7

@@ -125,6 +125,17 @@ final class RecoveringVideoDecoderTests: XCTestCase {
         XCTAssertEqual(log.recoveries, 1)
     }
 
+    /// VideoToolbox holds an unretained pointer to the decoder, so frames still
+    /// in flight must be drained before it is freed.
+    func testADroppedDecoderIsStillShutDown() throws {
+        let log = Log()
+        do {
+            let decoder = try makeDecoder(log)
+            decoder.decode(data: Data([1]), isKeyframe: true)
+        }
+        XCTAssertEqual(log.workers[0].shutdownStarted.wait(timeout: .now() + 5), .success)
+    }
+
     func testShutdownDoesNotWaitForAStuckDecoder() throws {
         let log = Log()
         let decoder = try makeDecoder(log)
