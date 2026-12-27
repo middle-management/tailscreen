@@ -956,35 +956,6 @@ jobs:
         shell: bash
         run: ./scripts/windows/stage-app.sh
 
-      # Bootstrap skips Go on a cache hit, and the calls' relay needs it.
-      - name: Set up Go for the calls
-        if: inputs.run_calls
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: web/viewer/go.mod
-          cache: false
-      - name: Call on four networks
-        if: inputs.run_calls
-        shell: bash
-        env:
-          TAILSCREEN_BIN: ${{ github.workspace }}/dist/tailscreen.exe
-          TAILSCREEN_E2E_DIR: ${{ github.workspace }}/.e2e-calls
-        run: ./scripts/e2e-all-calls.sh
-      - name: Upload the calls' logs and screenshots
-        if: ${{ always() && inputs.run_calls }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-calls
-          include-hidden-files: true
-          path: |
-            .e2e-calls/*/*.log
-            .e2e-calls/*/*.png
-            .e2e-calls/*/*.txt
-            .e2e-calls/*/diagnostics/**
-            .e2e-calls/*/home-*/Tailscreen/logs/**
-          if-no-files-found: warn
-          retention-days: 7
-
       # Runs out of the STAGED dist/, not out of `.build`, and that is the whole
       # point. Every failure this gate had on x64 was the executable not LOADING
       # — first `exited 127`, then an empty log — because a bare exe out of
@@ -1149,6 +1120,35 @@ jobs:
             exit 0
           }
           Write-Host "no loader failure; $hex is this app's own business"
+
+      # Bootstrap skips Go on a cache hit, and the calls' relay needs it.
+      - name: Set up Go for the calls
+        if: inputs.run_calls
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: web/viewer/go.mod
+          cache: false
+      - name: Call on four networks
+        if: inputs.run_calls
+        shell: bash
+        env:
+          TAILSCREEN_BIN: ${{ github.workspace }}/dist/tailscreen.exe
+          TAILSCREEN_E2E_DIR: ${{ github.workspace }}/.e2e-calls
+        run: ./scripts/e2e-all-calls.sh
+      - name: Upload the calls' logs and screenshots
+        if: ${{ always() && inputs.run_calls }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-calls
+          include-hidden-files: true
+          path: |
+            .e2e-calls/*/*.log
+            .e2e-calls/*/*.png
+            .e2e-calls/*/*.txt
+            .e2e-calls/*/diagnostics/**
+            .e2e-calls/*/home-*/Tailscreen/logs/**
+          if-no-files-found: warn
+          retention-days: 7
 
       # `--ui-preview` renders the hub seeded with the same deterministic
       # fake tailnet the GTK and macOS apps show — signed in, fake peers, no
