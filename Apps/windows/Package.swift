@@ -64,6 +64,7 @@ let package = Package(
                 .linkedLibrary("d3dcompiler", .when(platforms: [.windows])),
             ]
         ),
+        .target(name: "CWinMainQueue"),
         .executableTarget(
             name: "tailscreen",
             dependencies: [
@@ -89,6 +90,7 @@ let package = Package(
                     name: "WinUI", package: "swift-winui",
                     condition: .when(platforms: [.windows])),
                 .target(name: "CWinVideo", condition: .when(platforms: [.windows])),
+                "CWinMainQueue",
                 .product(name: "TailscreenProtocol", package: "TailscreenKit"),
                 // libavcodec behind the portable VideoDecoding seam — the same decoder the Linux viewer uses.
                 .product(name: "TailscreenVideoFFmpeg", package: "TailscreenVideoFFmpeg"),

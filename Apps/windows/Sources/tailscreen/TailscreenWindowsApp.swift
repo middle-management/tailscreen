@@ -1,3 +1,4 @@
+import CWinMainQueue
 import DefaultBackend
 import Foundation
 import SwiftCrossUI
@@ -85,6 +86,13 @@ struct TailscreenWindowsApp: App {
         // Recording is on/off per `DiagnosticsPreference`; no settings toggle
         // on this host yet — `TAILSCREEN_DIAGNOSTICS=1`/`=0` forces it.
         DiagnosticsHost.start(environment: BuildInfo.diagnosticsEnvironment)
+        // In a task, so that it runs once the UI loop does.
+        Task { @MainActor in
+            if cwinmainqueue_serve() == 0 {
+                FileHandle.standardError.write(
+                    Data("warning: main-actor work runs late: no message window\n".utf8))
+            }
+        }
     }
 
     // The view is split into many small, individually-typed pieces rather
