@@ -807,7 +807,7 @@ final class TailscaleScreenShareClient: @unchecked Sendable {
                 if from != serverAddr { continue }
                 lastDataNs = DispatchTime.now().uptimeNanoseconds
                 noteReceivedVideoStats(datagram)
-                viewerSession?.receiveRTP(datagram)
+                viewerSession?.receiveRTP(datagram, nowNs: lastDataNs)
             } catch {
                 guard isConnected else { break }
                 if case TailscaleError.readFailed = error {
