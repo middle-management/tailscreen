@@ -198,7 +198,11 @@ jobs:
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/ffmpeg"
-          unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP/ffmpeg"
+          # Python, not unzip: Git Bash on the Windows images doesn't ship it.
+          # RUNNER_TEMP is a native D:\ path, which Python takes as is.
+          PY="$(command -v python3 || command -v python)" \
+            || { echo "no python interpreter found" >&2; exit 1; }
+          "$PY" -m zipfile -e "$RUNNER_TEMP/ffmpeg.zip" "$RUNNER_TEMP/ffmpeg"
 
           # The archive has one top-level directory whose name embeds the build
           # date, so discover it rather than reconstructing it.
