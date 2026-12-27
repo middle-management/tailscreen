@@ -2294,21 +2294,23 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
         }
     }
 
+    /// Pure: the round trip a receiver report implies, or nil when it implies
+    /// none (TS-RRP-003, TS-RRP-004). A viewer can overstate how long it held
+    /// the ping, so on a fast link the subtraction does go negative; the
+    /// unsubtracted time is mostly holding time and must not stand in for it.
+    public static func roundTripNs(report: ReceiverReport, nowNs: UInt64) -> UInt64? {
+        guard report.lastPingTs != 0, nowNs > report.lastPingTs else { return nil }
+        let elapsedNs = nowNs - report.lastPingTs
+        let heldNs = UInt64(report.delaySincePingMs) * 1_000_000
+        return elapsedNs > heldNs ? elapsedNs - heldNs : nil
+    }
+
     /// Fold a viewer's receiver report into its congestion inputs: record the
-    /// RR loss fraction and derive RTT from the echoed ping (RTT = now −
-    /// lastPingTs − the viewer's own reporting delay).
+    /// RR loss fraction and the round trip.
     private func handleReceiverReport(data: Data, from addr: String) {
         guard let report = ScreenShareControlMessage.decodeReceiverReport(data) else { return }
         let now = DispatchTime.now().uptimeNanoseconds
-        var computedRTT: UInt64 = 0
-        if report.lastPingTs != 0, now > report.lastPingTs {
-            let raw = now &- report.lastPingTs
-            let delayNs = UInt64(report.delaySincePingMs) &* 1_000_000
-            computedRTT = raw > delayNs ? raw &- delayNs : raw
-        }
-        // `let` copies — the @Sendable `withLock` closure can't capture the
-        // outer mutable `computedRTT`.
-        let rttNs = computedRTT
+        let rttNs = Self.roundTripNs(report: report, nowNs: now)
         let lossQ8 = Int(report.fracLostQ8)
         // A non-FEC peer can't legitimately have recovered anything, so a
         // stray/forged trailing field must not feed the FEC arm.
@@ -2319,7 +2321,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
             guard var viewer = state[addr] else { return }
             viewer.lossFractionQ8 = lossQ8
             viewer.lastRRAtNs = now
-            if rttNs > 0 { viewer.rttNs = rttNs }
+            if let rttNs { viewer.rttNs = rttNs }
             viewer.fecRecoveredThisWindow += fecRecovered
             viewer.nackRecoveredThisWindow += nackRecovered
             state[addr] = viewer
