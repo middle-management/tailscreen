@@ -164,7 +164,7 @@ Voice runs in both directions (Opus, mono, 48 kHz), with viewer-to-viewer
 relay through the sharer, alongside the sharer's **system audio**. The
 receive side runs an adaptive jitter buffer, conceals short sequence gaps
 instead of glitching, puts a failing decoder on a cooldown rather than
-hammering it, and sums voices that fall in the same 20 ms slot into one
+hammering it, and sums simultaneous voices into one 20 ms
 frame before they reach the single playback queue every host has — a queue
 plays what it's given in turn, so separate voices would interleave rather
 than mix. All of this lives in the portable core (`VoiceReceiveDecisions`),

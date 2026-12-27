@@ -123,7 +123,6 @@ final class VoiceChannel: @unchecked Sendable {
     // Portable constants, forwarded so `MicCapture` and the mac tests keep
     // their `VoiceChannel.` spelling.
     static let samplesPerFrame = VoiceReceiveDecisions.samplesPerFrame
-    static let fadeSampleCount = VoiceReceiveDecisions.fadeSampleCount
     static let initialJitterTargetDepth = VoiceReceiveDecisions.initialJitterTargetDepth
     /// Headroom before `MicCapture` drops an incoming buffer instead of
     /// scheduling it — the clock-drift backstop.
@@ -138,7 +137,7 @@ final class VoiceChannel: @unchecked Sendable {
     /// arrival tracking runs, so this type has no case for it.
     private enum ArrivalKind: Equatable {
         case inOrder
-        case concealed
+        case concealed(fully: Bool)
         case discontinuity
     }
 
@@ -290,12 +289,8 @@ final class VoiceChannel: @unchecked Sendable {
         case .decode:
             kind = .inOrder
         case .concealThenDecode(let missing):
-            emitConcealment(
-                for: parsed.ssrc,
-                frames: VoiceReceiveDecisions.concealmentEmitCount(missing: missing),
-                lastSample: state?.lastEmittedSample ?? 0,
-                nowNs: now)
-            kind = .concealed
+            let emitted = emitConcealment(for: parsed.ssrc, missing: missing, nowNs: now)
+            kind = .concealed(fully: emitted == missing)
         case .discontinuity:
             statsLock.withLock { $0.discontinuities += 1 }
             kind = .discontinuity
@@ -354,7 +349,7 @@ final class VoiceChannel: @unchecked Sendable {
         case .discontinuity:
             updated.needsFadeIn = true
         case .inOrder, .concealed:
-            if kind == .concealed { updated.needsFadeIn = true }
+            if kind == .concealed(fully: false) { updated.needsFadeIn = true }
             let rtpDeltaMs = Double(parsed.timestamp &- updated.lastRTPTimestamp) / 48.0
             let arrivalDeltaMs = Double(arrivalNs &- updated.lastArrivalNs) / 1_000_000.0
             let deviation = abs(arrivalDeltaMs - rtpDeltaMs)
@@ -429,32 +424,24 @@ final class VoiceChannel: @unchecked Sendable {
                 + "burst \(burstDepth) buffers, sustained \(sustained))")
     }
 
-    /// Emit `frames` frames of silence to cover a sequence gap, ramping
-    /// the last emitted sample down to zero at the leading edge so the
-    /// codec-restart discontinuity doesn't land as a hard click. We conceal
-    /// with faded silence rather than driving Opus's built-in PLC
-    /// (`decode(nil)`): the silence path is codec-agnostic and already the
-    /// well-tested behavior. (A future refinement could feed the decoder
-    /// `nil` for true Opus packet-loss concealment.) `frames`
-    /// arrives pre-capped by `concealmentEmitCount`, so this fill can
-    /// never occupy the playback-queue headroom the gap's next real frame
-    /// needs. `concealedFrames` counts only what is actually emitted.
-    ///
-    /// The fill enters the mix under the gap's SSRC: the mixer keeps one
-    /// SSRC's frames sequential, so a burst of several fill frames plays in
-    /// order, while another voice's frame in the same slot is summed in.
-    private func emitConcealment(for ssrc: UInt32, frames: Int, lastSample: Float, nowNs: UInt64) {
-        guard frames > 0, onMixedPCM != nil else { return }
-        statsLock.withLock { $0.concealedFrames += frames }
-        for frameIndex in 0..<frames {
-            let fill: [Float]
-            if frameIndex == 0 {
-                fill = VoiceReceiveDecisions.concealmentFadeOut(from: lastSample)
-            } else {
-                fill = [Float](repeating: 0, count: Self.samplesPerFrame)
-            }
+    /// Fill a sequence gap with Opus's own concealment, which continues the
+    /// voice from the decoder's history and keeps that history continuous for
+    /// the next real frame. Capped, so the fill can never take the playback
+    /// room that frame needs; a gap the cap leaves open ends in silence.
+    /// Returns how many frames were emitted.
+    private func emitConcealment(for ssrc: UInt32, missing: Int, nowNs: UInt64) -> Int {
+        let frames = VoiceReceiveDecisions.concealmentEmitCount(missing: missing)
+        guard frames > 0, onMixedPCM != nil, let decoder = decoders[ssrc] else { return 0 }
+        var emitted = 0
+        for index in 0..<frames {
+            guard var fill = try? decoder.conceal(), !fill.isEmpty else { break }
+            if index == frames - 1, frames < missing { VoiceReceiveDecisions.fadeToSilence(&fill) }
+            _ = VoiceReceiveDecisions.clampToUnitRange(&fill)
             emitMixed(ssrc: ssrc, samples: fill, nowNs: nowNs)
+            emitted += 1
         }
+        statsLock.withLock { $0.concealedFrames += emitted }
+        return emitted
     }
 
     /// The one exit of the voice path: run a per-SSRC frame through the
@@ -492,10 +479,9 @@ final class VoiceChannel: @unchecked Sendable {
             }
             if var updated = state {
                 if updated.needsFadeIn {
-                    Self.applyFadeIn(&samples)
+                    VoiceReceiveDecisions.applyFadeIn(&samples)
                     updated.needsFadeIn = false
                 }
-                if let last = samples.last { updated.lastEmittedSample = last }
                 state = updated
             }
             emitMixed(ssrc: parsed.ssrc, samples: samples, nowNs: nowNs)
@@ -528,14 +514,6 @@ final class VoiceChannel: @unchecked Sendable {
                 "VoiceChannel: decoder init failed for ssrc=\(ssrc) "
                     + "(attempt \(record.consecutiveInitFailures)): \(error). "
                     + "Will retry after cooldown.")
-        }
-    }
-
-    private static func applyFadeIn(_ samples: inout [Float]) {
-        let span = min(fadeSampleCount, samples.count)
-        guard span > 0 else { return }
-        for i in 0..<span {
-            samples[i] *= Float(i + 1) / Float(span)
         }
     }
 

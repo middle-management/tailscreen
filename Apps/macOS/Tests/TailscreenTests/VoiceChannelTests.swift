@@ -137,7 +137,7 @@ final class VoiceChannelTests: XCTestCase {
         XCTAssertGreaterThan(stats.concealedFrames, 0, "10% seeded loss must trigger concealment")
         XCTAssertLessThanOrEqual(
             stats.discontinuities, 5, "small gaps must be concealed, not resynced")
-        // Concealment fills the gaps (capped at 2 silence frames per gap so
+        // Concealment fills the gaps (capped at 2 frames per gap so
         // the fill can't overrun the playback queue), so total output should
         // approximate the sent duration (decoder priming may eat a frame;
         // late reordered packets are dropped as stale after their gap was
@@ -239,7 +239,7 @@ final class VoiceChannelTests: XCTestCase {
         XCTAssertTrue(receivedAnyPCM, "the retry after the cooldown must decode")
     }
 
-    /// `concealedFrames` counts silence frames actually *emitted* — with
+    /// `concealedFrames` counts fill frames actually *emitted* — with
     /// no PCM sink attached nothing is emitted, so nothing is counted.
     func testConcealedFramesCountsOnlyEmittedFrames() throws {
         let sent = try encodedPackets(count: 10, ssrc: 0xBB)
@@ -257,7 +257,7 @@ final class VoiceChannelTests: XCTestCase {
     }
 
     /// Concealment per gap is capped below the playback queue's slack
-    /// (`playbackSlackBuffers - 1` frames) so the silence fill can never
+    /// (`playbackSlackBuffers - 1` frames) so the fill can never
     /// overrun-drop the gap's next real decoded frame.
     func testConcealmentEmissionIsCappedPerGap() throws {
         let sent = try encodedPackets(count: 12, ssrc: 0xBB)
@@ -274,5 +274,30 @@ final class VoiceChannelTests: XCTestCase {
         let stats = listener.currentStats
         XCTAssertEqual(stats.concealedFrames, VoiceChannel.playbackSlackBuffers - 1)
         XCTAssertEqual(stats.discontinuities, 0, "a 4-packet gap is still a concealed gap, not a resync")
+    }
+
+    /// A lost packet must sound like the voice carrying on, not like a hole.
+    func testALostPacketIsFilledWithSoundNotSilence() throws {
+        let sent = try encodedPackets(count: 12, ssrc: 0xBB)
+        try XCTSkipIf(sent.count < 12, "Opus encoder produced no usable output on this host")
+
+        func loudness(lost: Set<Int>) throws -> [Float] {
+            let listener = try VoiceChannel(localSSRC: 0xCC, onSend: { _ in })
+            var heard: [[Float]] = []
+            listener.onMixedPCM = { heard.append($0) }
+            for (index, packet) in sent.enumerated() where !lost.contains(index) {
+                listener.receive(packet)
+            }
+            listener.flushForTesting()
+            // First 5 ms of each frame: where a fade in after the gap would show.
+            return heard.map { frame in
+                sqrt(frame.prefix(240).reduce(0) { $0 + $1 * $1 } / 240)
+            }
+        }
+        let whole = try loudness(lost: [])
+        let patched = try loudness(lost: [6])
+        XCTAssertEqual(patched.count, whole.count, "one fill frame for one lost frame")
+        XCTAssertGreaterThan(patched[6], whole[6] / 2, "the lost frame")
+        XCTAssertGreaterThan(patched[7], whole[7] * 0.8, "the frame after it must not fade in")
     }
 }

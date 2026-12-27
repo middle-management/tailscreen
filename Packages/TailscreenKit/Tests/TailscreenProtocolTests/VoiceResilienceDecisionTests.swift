@@ -408,33 +408,6 @@ final class VoiceResilienceDecisionTests: XCTestCase {
         XCTAssertEqual(VoiceReceiveDecisions.concealmentEmitCount(missing: 5, slackBuffers: 0), 0)
     }
 
-    // MARK: - concealmentFadeOut
-
-    func testFadeOutRampsFromLastEmittedSample() {
-        let frame = VoiceReceiveDecisions.concealmentFadeOut(from: 1.0)
-        XCTAssertEqual(frame.count, VoiceReceiveDecisions.samplesPerFrame)
-        // First sample continues from the last emitted one (one ramp step
-        // below it), not from 63 samples back in time.
-        XCTAssertEqual(frame[0], 1.0 - 1.0 / 64.0, accuracy: 1e-6)
-        for i in 1..<VoiceReceiveDecisions.fadeSampleCount {
-            XCTAssertLessThan(frame[i], frame[i - 1], "fade-out must decrease monotonically")
-        }
-        XCTAssertEqual(frame[VoiceReceiveDecisions.fadeSampleCount - 1], 0)
-        XCTAssertTrue(frame[VoiceReceiveDecisions.fadeSampleCount...].allSatisfy { $0 == 0 })
-    }
-
-    func testFadeOutFromNegativeSampleRampsUpTowardZero() {
-        let frame = VoiceReceiveDecisions.concealmentFadeOut(from: -0.5)
-        XCTAssertEqual(frame[0], -0.5 * (1.0 - 1.0 / 64.0), accuracy: 1e-6)
-        for i in 1..<VoiceReceiveDecisions.fadeSampleCount {
-            XCTAssertGreaterThan(frame[i], frame[i - 1], "fade toward zero from below")
-        }
-    }
-
-    func testFadeOutFromSilenceIsAllZeros() {
-        XCTAssertTrue(VoiceReceiveDecisions.concealmentFadeOut(from: 0).allSatisfy { $0 == 0 })
-    }
-
     // MARK: - isStarveResume
 
     func testDrainWithQuickResumeIsAnUnderrun() {

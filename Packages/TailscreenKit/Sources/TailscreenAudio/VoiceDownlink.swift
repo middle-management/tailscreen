@@ -326,7 +326,7 @@ public final class VoiceDownlink: @unchecked Sendable {
         for index in 0..<frames {
             guard var frame = try? decoder.conceal(), !frame.isEmpty else { break }
             if index == frames - 1 && frames < missing {
-                Self.fadeToSilence(&frame)
+                VoiceReceiveDecisions.fadeToSilence(&frame)
             }
             _ = VoiceReceiveDecisions.clampToUnitRange(&frame)
             concealed += 1
@@ -350,7 +350,7 @@ public final class VoiceDownlink: @unchecked Sendable {
             guard !samples.isEmpty else { return }
             if VoiceReceiveDecisions.clampToUnitRange(&samples) { clampedBuffers += 1 }
             if var updated = state, updated.needsFadeIn {
-                Self.applyFadeIn(&samples)
+                VoiceReceiveDecisions.applyFadeIn(&samples)
                 updated.needsFadeIn = false
                 state = updated
             }
@@ -486,26 +486,6 @@ public final class VoiceDownlink: @unchecked Sendable {
     }
 
     // MARK: - Small pure helpers
-
-    /// Linear whole-frame ramp to silence, ending at exactly zero. Internal
-    /// (not private) — test seam.
-    static func fadeToSilence(_ samples: inout [Float]) {
-        let count = samples.count
-        guard count > 0 else { return }
-        for i in samples.indices {
-            samples[i] *= 1.0 - Float(i + 1) / Float(count)
-        }
-    }
-
-    /// Ramp the first `fadeSampleCount` samples up from zero, after a
-    /// concealment/resync boundary. Internal (not private) — test seam.
-    static func applyFadeIn(_ samples: inout [Float]) {
-        let span = min(VoiceReceiveDecisions.fadeSampleCount, samples.count)
-        guard span > 0 else { return }
-        for i in 0..<span {
-            samples[i] *= Float(i + 1) / Float(span)
-        }
-    }
 
     /// Monotonic uptime in nanoseconds, for hosts that thread no clock.
     private static func monotonicNowNs() -> UInt64 {

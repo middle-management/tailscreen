@@ -677,7 +677,7 @@ final class VoicePathTests: XCTestCase {
 
     func testFadeToSilenceRampsMonotonicallyToZero() {
         var samples = [Float](repeating: 1, count: 8)
-        VoiceDownlink.fadeToSilence(&samples)
+        VoiceReceiveDecisions.fadeToSilence(&samples)
         for i in 1..<samples.count {
             XCTAssertLessThan(samples[i], samples[i - 1], "the ramp must decrease monotonically")
         }
@@ -686,7 +686,7 @@ final class VoicePathTests: XCTestCase {
 
     func testApplyFadeInRampsTheLeadingEdgeOnly() {
         var samples = [Float](repeating: 1, count: 960)
-        VoiceDownlink.applyFadeIn(&samples)
+        VoiceReceiveDecisions.applyFadeIn(&samples)
         XCTAssertEqual(samples[0], 1.0 / 64.0, accuracy: 1e-6)
         XCTAssertEqual(samples[63], 1.0, accuracy: 1e-6)
         for i in 1..<64 {
