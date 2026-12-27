@@ -156,6 +156,11 @@ final class SharerModel: ObservableObject {
         get { engine.microphoneFactory }
         set { engine.microphoneFactory = newValue }
     }
+    /// Where a share link finds its relays; nil is Tailscale's own.
+    var relayMapURL: String? {
+        get { engine.relayMapURL }
+        set { engine.relayMapURL = newValue }
+    }
     /// Supplied by `main` — plays a viewer's decoded voice on the local device.
     var playRemoteVoice: (([Float]) -> Void)? {
         get { engine.playRemoteVoice }

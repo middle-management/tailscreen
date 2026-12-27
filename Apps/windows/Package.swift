@@ -1,6 +1,10 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// Builds the hooks `scripts/e2e-calls.sh` drives. Off in every shipped build:
+// they answer the guest approval gate by themselves.
+let e2eHooks = Context.environment["TAILSCREEN_E2E_HOOKS"] == "1"
+
 // tailscreen (Windows) — the native Windows desktop app. The executable is
 // plain `tailscreen.exe`; the package keeps a platform-qualified name because
 // package names are build-graph identity, not what users run.
@@ -107,7 +111,8 @@ let package = Package(
                 .product(name: "WinNotifyKit", package: "WinNotifyKit"),
                 .product(name: "TailscreenHubUI", package: "TailscreenHubUI"),
                 .product(name: "TailscreenL10n", package: "TailscreenL10n"),
-            ],
+            ] + (e2eHooks ? [.product(name: "TailscreenE2E", package: "TailscreenKit")] : []),
+            swiftSettings: e2eHooks ? [.define("TAILSCREEN_E2E")] : [],
             // libtailscale.a is a link-time input, so the flag belongs on this
             // executable rather than the library targets that merely compile
             // against the header. Relative, never absolute — see CLAUDE.md.

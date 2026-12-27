@@ -360,7 +360,7 @@ if gSelfTest {
     var microphone: MicrophoneCapturing?
     if wantAudio {
         do {
-            microphone = try makeALSAMicrophone()
+            microphone = try makeMicrophone()
         } catch {
             FileHandle.standardError.write(
                 Data("warning: microphone unavailable (\(error))\n".utf8))
@@ -382,7 +382,7 @@ if gSelfTest {
     // The sharer's own voice, handed over as closures so `SharerModel` names
     // no audio library. Factory opens at share start, releases at stop.
     if wantAudio {
-        gSharer.microphoneFactory = { try makeALSAMicrophone() }
+        gSharer.microphoneFactory = { try makeMicrophone() }
         // Kept for the process: an idle-but-open output device costs nothing,
         // and reopening it per share would stall Stop/Start.
         gSharer.playRemoteVoice = { pcm in SharerVoiceSink.shared.resolve()?.play(pcm) }
@@ -772,6 +772,9 @@ if gSelfTest {
         if hasSavedLogin(gProfiles.active) {
             bringUp(profile: gProfiles.active, restoring: true)
         }
+        #if TAILSCREEN_E2E
+        driveScriptedCall()
+        #endif
     }
 }
 

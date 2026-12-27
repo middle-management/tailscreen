@@ -62,11 +62,13 @@ Ten files under `.github/workflows/`; find current jobs/legs with `rg` rather th
 
 **macOS leg is what the docs site publishes** (`docs/assets/screenshots/`). Crops with `screencapture -l <window>` (window id passed as `--ui-preview-window-file` **argument**, since launch is via `open`, which forwards `--args` but not env). Asks for HiDPI first (best-effort — falls back to 1x rather than failing). **A wallpaper-only PNG in the artifact means the Screen Recording grant is missing** — extend the `--ui-preview` modes rather than reach for pixel assertions. The annotation seed omits `.click` on purpose (ephemeral, swept by a real timer before capture).
 
-### Nightly: soak and Mac calls
+### Nightly: soak and calls
 
 `soak.yml`, nightly (`cron: 17 3 * * *`) + `workflow_dispatch`: runs `SoakTests` with `TAILSCREEN_SOAK=1`. Deterministic — a red nightly names its reproducing seed.
 
 `mac-calls.yml`, nightly (`cron: 43 4 * * *`) + `workflow_dispatch`, and on pull requests that touch it, `e2e-mac-link.sh` or `net-impair.sh`: `scripts/e2e-mac-link.sh` on four networks. A red run names the call and why it was graded bad; the `mac-calls` artifact has both apps' logs, diagnostics, screenshots and any crash report. "Not acquired by Runner" means GitHub had no free Mac, so nothing ran.
+
+`calls.yml`, nightly (`cron: 11 4 * * *`) + `workflow_dispatch`, and on pull requests that touch the test: `scripts/e2e-all-calls.sh` on Linux (Xvfb + PipeWire in the noble container) and on Windows (`app-windows.yml` with `run_calls: true`, from the staged `dist/`). Artifacts `linux-calls` and `windows-calls`. `run_calls` builds with `TAILSCREEN_E2E_HOOKS=1`, whose app approves guests by itself: never combine it with an upload of the app, and it never saves the shared build cache.
 
 ### Pages
 

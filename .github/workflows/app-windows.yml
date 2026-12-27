@@ -105,6 +105,14 @@ on:
         required: false
         type: boolean
         default: false
+      run_calls:
+        description: >-
+          Build with the test hooks and have two instances call each other
+          (scripts/e2e-all-calls.sh). The hooks approve guests by themselves,
+          so never combine this with an upload of the app.
+        required: false
+        type: boolean
+        default: false
       upload_dist:
         required: false
         type: boolean
@@ -740,6 +748,8 @@ jobs:
       - name: Build the app
         shell: bash
         working-directory: Apps/windows
+        env:
+          TAILSCREEN_E2E_HOOKS: ${{ inputs.run_calls && '1' || '0' }}
         run: |
           swift build -c "${{ inputs.configuration }}" --product tailscreen \
             -Xcc -I"$OPUS_ROOT/include/opus" \
@@ -853,7 +863,7 @@ jobs:
       - name: Save the app's build directory
         if: >-
           ${{ !cancelled() && inputs.use_cache
-          && github.ref == 'refs/heads/main'
+          && github.ref == 'refs/heads/main' && !inputs.run_calls
           && steps.app-build-cache.outcome == 'success'
           && steps.app-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
@@ -945,6 +955,35 @@ jobs:
       - name: Stage the app with its runtime
         shell: bash
         run: ./scripts/windows/stage-app.sh
+
+      # Bootstrap skips Go on a cache hit, and the calls' relay needs it.
+      - name: Set up Go for the calls
+        if: inputs.run_calls
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: web/viewer/go.mod
+          cache: false
+      - name: Call on four networks
+        if: inputs.run_calls
+        shell: bash
+        env:
+          TAILSCREEN_BIN: ${{ github.workspace }}/dist/tailscreen.exe
+          TAILSCREEN_E2E_DIR: ${{ github.workspace }}/.e2e-calls
+        run: ./scripts/e2e-all-calls.sh
+      - name: Upload the calls' logs and screenshots
+        if: ${{ always() && inputs.run_calls }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-calls
+          include-hidden-files: true
+          path: |
+            .e2e-calls/*/*.log
+            .e2e-calls/*/*.png
+            .e2e-calls/*/*.txt
+            .e2e-calls/*/diagnostics/**
+            .e2e-calls/*/home-*/Tailscreen/logs/**
+          if-no-files-found: warn
+          retention-days: 7
 
       # Runs out of the STAGED dist/, not out of `.build`, and that is the whole
       # point. Every failure this gate had on x64 was the executable not LOADING

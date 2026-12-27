@@ -39,6 +39,11 @@ let package = Package(
         .library(
             name: "TailscreenViewerTsnet",
             targets: ["TailscreenViewerTsnet"]
+        ),
+        // Test driver, never linked into a shipped app; see its header.
+        .library(
+            name: "TailscreenE2E",
+            targets: ["TailscreenE2E"]
         )
     ],
     dependencies: [
@@ -105,6 +110,11 @@ let package = Package(
             ],
             path: "Sources/TailscreenViewerTsnet"
         ),
+        .target(
+            name: "TailscreenE2E",
+            dependencies: ["TailscreenProtocol", "TailscreenAudio"],
+            path: "Sources/TailscreenE2E"
+        ),
         // The diagnostics merge, as something runnable. Depends only on
         // `TailscreenProtocol`, so it builds with a bare Swift toolchain — no
         // libtailscale.a, Go, or libopus — and anybody holding two bundles
@@ -113,6 +123,11 @@ let package = Package(
             name: "tailscreen-diagnostics-merge",
             dependencies: ["TailscreenProtocol"],
             path: "Sources/tailscreen-diagnostics-merge"
+        ),
+        .testTarget(
+            name: "TailscreenE2ETests",
+            dependencies: ["TailscreenE2E"],
+            path: "Tests/TailscreenE2ETests"
         ),
         .testTarget(
             name: "TailscreenProtocolTests",

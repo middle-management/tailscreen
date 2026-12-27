@@ -555,7 +555,7 @@ final class AppUIState: ObservableObject {
         // Both ends are WASAPI; handed over as closures since
         // `WindowsShareSession` carries no Windows-only code (so Linux CI can
         // typecheck it). Factory called at share start, device released at stop.
-        shareSession.microphoneFactory = { makeWASAPIMicrophone() }
+        shareSession.microphoneFactory = { makeMicrophone() }
         shareSession.playRemoteVoice = { [weak self] pcm in
             self?.sharerVoiceOut.play(pcm)
         }
@@ -591,7 +591,15 @@ final class AppUIState: ObservableObject {
         } else if hasPreviousLogin() {
             signIn()
         }
+        #if TAILSCREEN_E2E
+        driveScriptedCall(self)
+        #endif
     }
+
+    #if TAILSCREEN_E2E
+    func useRelayMap(_ url: String?) { shareSession.relayMapURL = url }
+    func approveGuest(_ id: String) { shareSession.approveViewer(id) }
+    #endif
 
     /// The share token this process was protocol-launched with, if any. A
     /// link with no plausible token falls through to an ordinary launch.
@@ -1287,7 +1295,7 @@ final class AppUIState: ObservableObject {
             defer { audio.stop() }
             // Opened on the pump's own thread, so building this cannot fail
             // here — "no microphone" arrives as `onStopped`.
-            let microphone = makeWASAPIMicrophone()
+            let microphone = makeMicrophone()
             // nil after `run` returns means the USER stopped it.
             final class EndedBox: @unchecked Sendable {
                 var value: (reason: ViewerCloseReason, wasAdmitted: Bool)?
@@ -1561,7 +1569,7 @@ final class AppUIState: ObservableObject {
         guard sharing.isSharing else { return }
         let item: WGC.CaptureItem?
         do {
-            item = try shareSession.pickTarget()
+            item = try pickCaptureTarget()
         } catch {
             detail = L("Could not open the capture picker: \(error)")
             return
@@ -1576,6 +1584,13 @@ final class AppUIState: ObservableObject {
                 self.detail = L("Could not change the shared source: \(error)")
             }
         }
+    }
+
+    private func pickCaptureTarget() throws -> WGC.CaptureItem? {
+        #if TAILSCREEN_E2E
+        if scriptedCall != nil { return try scriptedCaptureTarget() }
+        #endif
+        return try shareSession.pickTarget()
     }
 
     /// The picker runs inline on the main actor (modal system UI needing an
@@ -1596,7 +1611,7 @@ final class AppUIState: ObservableObject {
 
         let item: WGC.CaptureItem?
         do {
-            item = try shareSession.pickTarget()
+            item = try pickCaptureTarget()
         } catch {
             // Signed out, the button that opened this picker lives on the
             // share-link card, so its failure belongs there, not `detail`
