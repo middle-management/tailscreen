@@ -175,7 +175,7 @@ final class IPNWatcherReconnectTests: XCTestCase {
         await bus.attempt(0).consumer.error(StreamDied())
         await eventually { bus.count == 2 && watcher.isWatching }
 
-        await bus.attempt(1).consumer.notify(try notify(json: Self.netmapNotifyJSON))
+        await bus.attempt(1).consumer.notify(try notify(json: Self.peerAddedJSON))
 
         await eventually { watcher.peers.count == 1 }
         let peer = try XCTUnwrap(watcher.peers["7"])
@@ -183,6 +183,43 @@ final class IPNWatcherReconnectTests: XCTestCase {
         XCTAssertEqual(
             peer.tailscaleIPs, ["100.64.0.7", "fd7a:115c:a1e0::7"], "CIDR suffixes stripped, both families kept")
         XCTAssertTrue(peer.online)
+    }
+
+    @MainActor
+    func testPeerDeltasApplyOnTopOfTheSnapshot() async throws {
+        let bus = FakeBus()
+        let watcher = makeWatcher()
+        try await watcher.startWatching(subscriber: bus.subscriber)
+        let consumer = bus.attempt(0).consumer
+
+        await consumer.notify(try notify(json: IPNNotifyDecodeTests.initialStatusJSON))
+        XCTAssertEqual(watcher.peers["7"]?.hostname, "studio")
+
+        await consumer.notify(try notify(json: IPNNotifyDecodeTests.sparseNodeJSON))
+        XCTAssertEqual(Set(watcher.peers.keys), ["7", "9"], "a delta adds to the list, it does not replace it")
+
+        await consumer.notify(
+            try notify(json: #"{"PeerChangedPatch":[{"NodeID":7,"Online":false},{"NodeID":404,"Online":true}]}"#))
+        XCTAssertEqual(watcher.peers["7"]?.online, false)
+        XCTAssertEqual(watcher.peers["7"]?.hostname, "studio")
+        XCTAssertNil(watcher.peers["404"])
+
+        await consumer.notify(try notify(json: #"{"PeersRemoved":[9]}"#))
+        XCTAssertEqual(Set(watcher.peers.keys), ["7"])
+    }
+
+    @MainActor
+    func testAReconnectSnapshotDropsPeersThatLeftMeanwhile() async throws {
+        let bus = FakeBus()
+        let watcher = makeWatcher()
+        try await watcher.startWatching(subscriber: bus.subscriber)
+        await bus.attempt(0).consumer.notify(try notify(json: IPNNotifyDecodeTests.sparseNodeJSON))
+        XCTAssertEqual(Set(watcher.peers.keys), ["9"])
+        await bus.attempt(0).consumer.error(StreamDied())
+        await eventually { bus.count == 2 && watcher.isWatching }
+
+        await bus.attempt(1).consumer.notify(try notify(json: IPNNotifyDecodeTests.initialStatusJSON))
+        XCTAssertEqual(Set(watcher.peers.keys), ["7"])
     }
 
     @MainActor
@@ -439,30 +476,18 @@ final class IPNWatcherReconnectTests: XCTestCase {
 
     // MARK: Fixtures
 
-    static let netmapNotifyJSON = #"""
+    static let peerAddedJSON = #"""
         {
-          "Version": "1.102.3",
-          "NetMap": {
-            "SelfNode": {
-              "ID": 1, "StableID": "nSELF", "Name": "me.tail.ts.net.", "User": 100,
-              "Key": "nodekey:00", "Addresses": ["100.64.0.1/32"],
-              "Hostinfo": {"OS": "macOS", "Hostname": "me"},
-              "ComputedName": "me", "ComputedNameWithHost": "me"
-            },
-            "NodeKey": "nodekey:00",
-            "Peers": [
-              {
-                "ID": 7, "StableID": "nPEER", "Name": "studio.tail.ts.net.", "User": 100,
-                "Key": "nodekey:07", "Addresses": ["100.64.0.7/32", "fd7a:115c:a1e0::7/128"],
-                "Hostinfo": {"OS": "linux", "Hostname": "studio"},
-                "Online": true, "Tags": ["tag:studio"],
-                "ComputedName": "studio", "ComputedNameWithHost": "studio"
-              }
-            ],
-            "DNS": {},
-            "Domain": "example.com",
-            "UserProfiles": {"100": {"ID": 100, "LoginName": "a@example.com", "DisplayName": "A"}}
-          }
+          "Version": "1.106.3",
+          "PeersChanged": [
+            {
+              "ID": 7, "StableID": "nPEER", "Name": "studio.tail.ts.net.", "User": 100,
+              "Key": "nodekey:07", "Addresses": ["100.64.0.7/32", "fd7a:115c:a1e0::7/128"],
+              "Hostinfo": {"OS": "linux", "Hostname": "studio"},
+              "Online": true, "Tags": ["tag:studio"],
+              "ComputedName": "studio", "ComputedNameWithHost": "studio"
+            }
+          ]
         }
         """#
 }

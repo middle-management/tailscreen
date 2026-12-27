@@ -3,14 +3,21 @@ import TailscaleKit
 import TailscreenProtocol
 
 /// A live watch-ipn-bus subscription, as far as the watcher cares: something
-/// it can cancel. `MessageProcessor` is the production one; a test hands the
-/// watcher a fake through `startWatching(subscriber:)`. Internal, like the
+/// it can cancel. `ProcessorSubscription` is the production one; a test hands
+/// the watcher a fake through `startWatching(subscriber:)`. Internal, like the
 /// seam: the app only ever sees `startWatching(node:)`.
 protocol IPNBusSubscription: AnyObject, Sendable {
     func cancel()
 }
 
-extension MessageProcessor: IPNBusSubscription {}
+/// `MessageProcessor.cancel()` is actor-isolated, and the watcher tears down
+/// synchronously. Notifies that slip in before it lands are dropped as
+/// stragglers.
+private final class ProcessorSubscription: IPNBusSubscription {
+    private let processor: MessageProcessor
+    init(_ processor: MessageProcessor) { self.processor = processor }
+    func cancel() { Task { [processor] in await processor.cancel() } }
+}
 
 /// Watches the Tailscale IPN bus for real-time peer status updates.
 ///
@@ -43,6 +50,15 @@ public class TailscaleIPNWatcher: ObservableObject {
     typealias Subscriber =
         @Sendable (IPNMessageConsumer) async throws -> any IPNBusSubscription
 
+    /// `.initialState` makes tsnet replay the current browse-to-URL on first
+    /// subscribe, catching one generated before this watcher started.
+    /// `.initialStatus` seeds `peers`, on every reconnect too, and the peer
+    /// bits keep it current. A bit tailscale.com has retired fails the whole
+    /// subscription, login URL included.
+    nonisolated static let busMask: Ipn.NotifyWatchOpt = [
+        .initialState, .initialStatus, .peerChanges, .peerPatches
+    ]
+
     /// Backoff between reconnect attempts, in seconds; the last entry repeats.
     static let defaultReconnectDelays: [TimeInterval] = [1, 2, 4, 8, 16, 30]
 
@@ -51,6 +67,10 @@ public class TailscaleIPNWatcher: ObservableObject {
     /// past the deadline is still adopted if nothing else has been by then,
     /// else cancelled — see `adopt`.
     static let defaultReconnectWatchdogSeconds: Double = 15
+
+    /// What `peers` is projected from. The bus sends one snapshot per
+    /// subscription and then only deltas, which apply to this.
+    private var nodes: [Tailcfg.NodeID: Tailcfg.Node] = [:]
 
     private var subscription: (any IPNBusSubscription)?
     /// The consumer whose subscription is live. Errors/notifies from any
@@ -98,14 +118,8 @@ public class TailscaleIPNWatcher: ObservableObject {
     public func startWatching(node: TailscaleNode) async throws {
         let client = LocalAPIClient(localNode: node, logger: logger)
 
-        // `.initialState` makes tsnet replay the current browse-to-URL on
-        // first subscribe (catching one generated before this watcher
-        // started), and on reconnect replays the netmap so `peers` is whole
-        // again without waiting for the next change.
-        let mask: Ipn.NotifyWatchOpt = [.initialState, .netmap, .rateLimitNetmaps]
-
         try await startWatching { consumer in
-            try await client.watchIPNBus(mask: mask, consumer: consumer)
+            ProcessorSubscription(try await client.watchIPNBus(mask: Self.busMask, consumer: consumer))
         }
     }
 
@@ -152,9 +166,7 @@ public class TailscaleIPNWatcher: ObservableObject {
         dropSubscription()
     }
 
-    /// Cancel the live subscription, if any, and forget it. Dropping the last
-    /// reference matters as much as `cancel()` — `MessageProcessor.cancel()`
-    /// only stops the poll task; the HTTP stream closes in `deinit`.
+    /// Cancel the live subscription, if any, and forget it.
     private func dropSubscription() {
         subscription?.cancel()
         subscription = nil
@@ -275,51 +287,49 @@ public class TailscaleIPNWatcher: ObservableObject {
 
     // MARK: - Consumer callbacks
 
-    /// Handle incoming IPN notifications
-    nonisolated func handleNotify(_ notify: Ipn.Notify, from consumer: IPNMessageConsumer) {
-        Task { @MainActor in
-            guard consumer === currentConsumer || isOpening(consumer) else { return }
+    /// Handle incoming IPN notifications. Awaited by the consumer rather than
+    /// run in a task of its own: peer deltas must apply in arrival order.
+    func handleNotify(_ notify: Ipn.Notify, from consumer: IPNMessageConsumer) {
+        guard consumer === currentConsumer || isOpening(consumer) else { return }
 
-            // tsnet emits BrowseToURL for the interactive-login URL during
-            // first sign-in; forward to the host app to open.
-            if let raw = notify.BrowseToURL, let url = URL(string: raw) {
-                logger.log("BrowseToURL: \(raw)")
-                onBrowseToURL?(url)
-            }
+        // tsnet emits BrowseToURL for the interactive-login URL during
+        // first sign-in; forward to the host app to open.
+        if let raw = notify.BrowseToURL, let url = URL(string: raw) {
+            logger.log("BrowseToURL: \(raw)")
+            onBrowseToURL?(url)
+        }
 
-            // Process netmap updates to track peer status
-            if let netmap = notify.NetMap, let peerMap = netmap.Peers {
-                var updatedPeers: [String: TailscalePeerStatus] = [:]
+        applyPeerChanges(notify)
+    }
 
-                for peer in peerMap {
-                    let nodeID = String(peer.ID)
-                    // `peer.Addresses` is `[IP.Prefix]` (e.g. "100.64.0.1/32").
-                    // Strip the CIDR suffix so callers that pass the value
-                    // to `tailscale_dial` as `"\(host):\(port)"` end up with
-                    // a parseable host — the suffix bleeds through as
-                    // "100.64.0.1/32:7447" otherwise, which tsnet rejects.
-                    let ipStrings = (peer.Addresses ?? []).map { prefix -> String in
-                        if let slash = prefix.firstIndex(of: "/") {
-                            return String(prefix[..<slash])
-                        }
-                        return prefix
-                    }
-                    let status = TailscalePeerStatus(
-                        nodeID: nodeID,
-                        hostname: peer.ComputedName,
-                        dnsName: peer.Name,
-                        tailscaleIPs: ipStrings,
-                        online: peer.Online ?? false,
-                        lastSeen: peer.LastSeen.map { String($0) },
-                        tags: peer.Tags ?? []
-                    )
-                    updatedPeers[nodeID] = status
-                }
-
-                self.peers = updatedPeers
-                logger.log("Peer status updated: \(updatedPeers.count) peers")
+    private func applyPeerChanges(_ notify: Ipn.Notify) {
+        if let status = notify.InitialStatus {
+            nodes = [:]
+            for peer in (status.Peer ?? [:]).values {
+                nodes[peer.NodeID] = Tailcfg.Node(from: peer, status: status)
             }
         }
+        for id in notify.PeersRemoved ?? [] {
+            nodes[id] = nil
+        }
+        for node in notify.PeersChanged ?? [] {
+            nodes[node.ID] = node
+        }
+        for patch in notify.PeerChangedPatch ?? [] {
+            if var node = nodes[patch.NodeID] {
+                patch.applyTo(node: &node)
+                nodes[patch.NodeID] = node
+            }
+        }
+
+        var updated: [String: TailscalePeerStatus] = [:]
+        for node in nodes.values {
+            let status = TailscalePeerStatus(node: node)
+            updated[status.nodeID] = status
+        }
+        guard updated != peers else { return }
+        peers = updated
+        logger.log("Peer status updated: \(updated.count) peers")
     }
 
     /// Handle errors from the IPN bus. `MessageReader` already swallows the
@@ -341,8 +351,8 @@ public actor IPNMessageConsumer: MessageConsumer {
         self.watcher = watcher
     }
 
-    public func notify(_ notify: Ipn.Notify) {
-        watcher?.handleNotify(notify, from: self)
+    public func notify(_ notify: Ipn.Notify) async {
+        await watcher?.handleNotify(notify, from: self)
     }
 
     public func error(_ error: Error) {
@@ -351,7 +361,7 @@ public actor IPNMessageConsumer: MessageConsumer {
 }
 
 /// Represents the status of a Tailscale peer
-public struct TailscalePeerStatus: Identifiable, Sendable {
+public struct TailscalePeerStatus: Identifiable, Sendable, Equatable {
     public let id: String
     public let nodeID: String
     public let hostname: String
@@ -375,5 +385,23 @@ public struct TailscalePeerStatus: Identifiable, Sendable {
         self.online = online
         self.lastSeen = lastSeen
         self.tags = tags
+    }
+}
+
+extension TailscalePeerStatus {
+    init(node: Tailcfg.Node) {
+        // Nodes carry prefixes ("100.64.0.1/32"), and tsnet refuses to dial
+        // "100.64.0.1/32:7447".
+        let ips = (node.Addresses ?? []).map { prefix in
+            prefix.firstIndex(of: "/").map { String(prefix[..<$0]) } ?? prefix
+        }
+        self.init(
+            nodeID: String(node.ID),
+            hostname: node.ComputedName,
+            dnsName: node.Name,
+            tailscaleIPs: ips,
+            online: node.Online ?? false,
+            lastSeen: node.LastSeen,
+            tags: node.Tags ?? [])
     }
 }
