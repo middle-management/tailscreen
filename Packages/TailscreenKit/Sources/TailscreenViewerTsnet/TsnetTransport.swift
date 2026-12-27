@@ -460,7 +460,7 @@ public final class TsnetTransport {
     /// The picker-idle teardown path; `run`'s own `defer` clears on session exit.
     public func teardown() async {
         if let node = preparedNode {
-            try? await node.down()
+            try? await node.close()
         }
         preparedNode = nil
         accountIdentity = nil
@@ -1023,7 +1023,7 @@ public final class TsnetTransport {
         // When retaining, `teardown()` is the only thing that takes the node
         // down — `retainedNode` was claimed at entry.
         if let tailnetNode = wiring.tailnetNode, !retainsNodeAcrossSessions {
-            try? await tailnetNode.down()
+            try? await tailnetNode.close()
         }
         await wiring.guestClient?.close()
     }
