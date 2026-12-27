@@ -88,4 +88,9 @@ typedef void (*cgtkvideo_scroll_cb)(double dx, double dy, unsigned int mods, voi
 // at wiring time; a no-op for a NULL widget.
 void cgtkvideo_attach_scroll(void *widget, cgtkvideo_scroll_cb cb, void *user);
 
+// Run main-queue (and so main-actor) work as soon as it is queued. Without this
+// swift-cross-ui looks for it about every 50 ms. Call once, on the main thread,
+// before the app's main loop starts.
+void cgtkvideo_serve_main_queue(void);
+
 #endif

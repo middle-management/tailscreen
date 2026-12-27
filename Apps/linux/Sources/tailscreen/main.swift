@@ -1425,4 +1425,5 @@ struct ViewerApp: App {
 // `=0` forces it (no settings toggle on this host yet).
 DiagnosticsHost.start(environment: BuildInfo.diagnosticsEnvironment)
 
+serveMainQueuePromptly()
 ViewerApp.main()
