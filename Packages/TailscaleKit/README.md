@@ -131,7 +131,6 @@ Main entry point for creating a Tailscale node:
 
 - `init(config:logger:)` - Create and start a node
 - `up()` - Bring the node up
-- `down()` - Take the node down
 - `addrs()` - Get IPv4 and IPv6 addresses
 - `loopback()` - Start SOCKS5 proxy and LocalAPI server
 - `close()` - Stop the node
