@@ -142,6 +142,23 @@ final class DiagnosticsHostTests: XCTestCase {
         XCTAssertEqual(parsed.header.channel, .releaseCandidate)
     }
 
+    func testExportsOnRequestOnlyWhenADirectoryIsNamed() throws {
+        start().record(.helloSent)
+        XCTAssertNil(try DiagnosticsHost.exportIfRequested(processEnvironment: [:]))
+        XCTAssertNil(
+            try DiagnosticsHost.exportIfRequested(
+                processEnvironment: ["TAILSCREEN_DIAGNOSTICS_EXPORT_DIR": ""]))
+
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("diagnostics-host-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = try XCTUnwrap(
+            try DiagnosticsHost.exportIfRequested(
+                processEnvironment: ["TAILSCREEN_DIAGNOSTICS_EXPORT_DIR": directory.path]))
+        XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, directory.lastPathComponent)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func testExportFilenameNamesTheDevice() throws {
         let recorder = start()
         recorder.record(.helloSent)

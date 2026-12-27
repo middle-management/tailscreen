@@ -24,7 +24,7 @@
 #
 #   IMPORTANT: this is best-effort. If your two nodes fall back to a
 #   DERP-relayed path instead of going direct, the relevant flow may not be on
-#   lo0. Verify impairment is biting by watching the viewer's stats overlay
+#   lo0. `probe` confirms the rules work; that the app is on that path shows by watching the viewer's stats overlay
 #   (rising PLI count, dropping bitrate) or the merged log while it runs. If
 #   nothing changes, the path isn't on --iface; try --iface en0, or force a
 #   relayed path. For *deterministic* reorder/loss coverage that needs no root
@@ -36,6 +36,7 @@
 #                                     [--iface IFACE]
 #   sudo ./scripts/net-impair.sh down
 #   sudo ./scripts/net-impair.sh status
+#   ./scripts/net-impair.sh probe     # measured one-way loss % and delay ms
 #
 #   # Example: 3% loss + 80 ms each way on the loopback data path, then run
 #   # the two-instance harness in another terminal and watch it recover.
@@ -92,6 +93,13 @@ pct_to_rate() {
     awk -v p="$1" 'BEGIN { printf "%.4f", p/100 }'
 }
 
+# pfctl warns on every load even when it works, so its output is shown only
+# when it fails.
+load_rules() {
+    local what="$1" output; shift
+    output="$(pfctl "$@" -f - 2>&1)" || die "pf rejected the $what: $output"
+}
+
 cmd_up() {
     need_root
     parse_opts "$@"
@@ -107,9 +115,13 @@ cmd_up() {
     echo "net-impair: configuring pipe $PIPE_MAIN on $IFACE: $main_cfg"
     dnctl pipe "$PIPE_MAIN" config $main_cfg
 
-    local rules=""
-    rules="dummynet in  quick on ${IFACE} proto udp from any to any pipe ${PIPE_MAIN}\n"
-    rules="${rules}dummynet out quick on ${IFACE} proto udp from any to any pipe ${PIPE_MAIN}\n"
+    # A loopback datagram goes out AND comes in, so matching both would drop
+    # and delay it twice.
+    local directions="in out" direction rules=""
+    case "$IFACE" in lo*) directions="out";; esac
+    for direction in $directions; do
+        rules="${rules}dummynet ${direction} quick on ${IFACE} proto udp from any to any pipe ${PIPE_MAIN}\n"
+    done
 
     # Optional reordering: send REORDER% of packets through a higher-delay
     # pipe so they land *after* later packets. dummynet has no native reorder
@@ -125,8 +137,9 @@ cmd_up() {
         prob="$(pct_to_rate "$REORDER")"
         # Probability rules must precede the catch-all so the matched fraction
         # diverts to the slow pipe; the rest falls through to PIPE_MAIN.
-        rules="dummynet in  quick on ${IFACE} proto udp from any to any probability ${prob} pipe ${PIPE_REORDER}\n${rules}"
-        rules="dummynet out quick on ${IFACE} proto udp from any to any probability ${prob} pipe ${PIPE_REORDER}\n${rules}"
+        for direction in $directions; do
+            rules="dummynet ${direction} quick on ${IFACE} proto udp from any to any probability ${prob} pipe ${PIPE_REORDER}\n${rules}"
+        done
     fi
 
     # The anchor only fires if the main pf ruleset references it. Append both
@@ -137,9 +150,8 @@ cmd_up() {
         cat /etc/pf.conf 2>/dev/null || true
         echo "dummynet-anchor \"${ANCHOR}\""
         echo "anchor \"${ANCHOR}\""
-    } | pfctl -f - 2>/dev/null
-
-    printf "%b" "$rules" | pfctl -a "$ANCHOR" -f - 2>/dev/null
+    } | load_rules "main ruleset"
+    printf "%b" "$rules" | load_rules "impairment rules" -a "$ANCHOR"
     # `pfctl -E` prints its enable-reference token to *stderr* ("Token : N");
     # capture it so `down` can release exactly our reference and not disable pf
     # out from under something else that enabled it.
@@ -166,6 +178,37 @@ cmd_down() {
     echo "net-impair: DOWN — impairment removed, pf restored to /etc/pf.conf"
 }
 
+# Measure what loopback UDP really suffers, one way. Needs no root.
+cmd_probe() {
+    python3 - <<'PY'
+import socket, struct, threading, time
+COUNT = 2000
+rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+rx.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+rx.bind(("127.0.0.1", 0))
+rx.settimeout(1.5)
+delays = []
+def receive():
+    try:
+        while len(delays) < COUNT:
+            sent = struct.unpack("d", rx.recv(64))[0]
+            delays.append(time.monotonic() - sent)
+    except socket.timeout:
+        pass
+receiver = threading.Thread(target=receive)
+receiver.start()
+tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+for sent in range(COUNT):
+    tx.sendto(struct.pack("d", time.monotonic()), rx.getsockname())
+    if sent % 4 == 3:  # a 1 ms sleep takes about 4 on macOS
+        time.sleep(0.001)
+receiver.join()
+delays.sort()
+delay = delays[len(delays) // 2] * 1000 if delays else 0
+print(f"loss={100 * (COUNT - len(delays)) / COUNT:.1f} delay={delay:.1f}")
+PY
+}
+
 cmd_status() {
     echo "== dnctl pipes =="
     dnctl -q list 2>/dev/null || echo "(none / needs root)"
@@ -183,8 +226,9 @@ main() {
         up)     cmd_up "$@";;
         down)   cmd_down "$@";;
         status) cmd_status "$@";;
+        probe)  cmd_probe;;
         -h|--help|help) usage 0;;
-        *)      die "unknown subcommand: $sub (use up|down|status)";;
+        *)      die "unknown subcommand: $sub (use up|down|status|probe)";;
     esac
 }
 

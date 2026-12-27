@@ -65,7 +65,7 @@ final class VTVideoDecoderAdapter: VideoDecoding, @unchecked Sendable {
     /// windowed render path xctest lacks.
     var onDecodedPixelBufferForTesting: ((CVPixelBuffer) -> Void)?
 
-    private let decoder: VideoDecoder
+    private let decoder: RecoveringVideoDecoder
     private let callbackQueue: DispatchQueue
     private var installedParameters: CodecParameterSets?
     private var lastSubmitUptimeNs: UInt64 = 0
@@ -73,7 +73,7 @@ final class VTVideoDecoderAdapter: VideoDecoding, @unchecked Sendable {
     /// `callbackQueue`: the host's `ViewerSession` serialization queue.
     /// VideoToolbox delivers frames on its own thread, so the adapter hops
     /// here first.
-    init(decoder: VideoDecoder = VideoDecoder(), callbackQueue: DispatchQueue) {
+    init(decoder: RecoveringVideoDecoder = RecoveringVideoDecoder(), callbackQueue: DispatchQueue) {
         self.decoder = decoder
         self.callbackQueue = callbackQueue
 

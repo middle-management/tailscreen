@@ -163,6 +163,17 @@ public enum DiagnosticsHost {
         return written
     }
 
+    /// Export into the directory `TAILSCREEN_DIAGNOSTICS_EXPORT_DIR` names, or
+    /// do nothing when it is unset: a scripted run has no Settings to click.
+    @discardableResult
+    public static func exportIfRequested(
+        processEnvironment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> URL? {
+        guard let path = processEnvironment["TAILSCREEN_DIAGNOSTICS_EXPORT_DIR"], !path.isEmpty
+        else { return nil }
+        return try export(to: URL(fileURLWithPath: path, isDirectory: true))
+    }
+
     // MARK: - Merge
 
     /// Merge this process's current recording with bundles exported

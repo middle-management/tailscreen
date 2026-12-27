@@ -121,7 +121,9 @@ The Stats button turning into "Connection degraded — click for stats"
 means video decoding has failed repeatedly and the automatic recovery
 ladder is already several rungs in: request a keyframe → recreate the
 decoder session → show this badge → and finally a **"Video has
-stalled"** banner if several seconds pass with no successful decode.
+stalled"** banner if several seconds pass with no successful decode. On a
+Mac, a decoder that stops answering altogether is replaced after about two
+seconds, so a picture that freezes that way should come back by itself.
 
 The badge is informational — recovery keeps running behind it, and one
 good keyframe clears it. If it persists, click it: the stats overlay's
@@ -425,6 +427,19 @@ core, so there's no Go, libtailscale or libopus to build first.
 Bundles from unrelated sessions still merge, but nothing pairs them, so
 the timeline says so under **Clock alignment** rather than interleaving
 two unrelated stories as one.
+
+### Grading a call
+
+```
+make call-verdict FILES="tailscreen-app-their-mac-….jsonl tailscreen-app-your-pc-….jsonl"
+```
+
+Says whether the call was any good and why not: `PASS`, `FAIL` or
+`INCONCLUSIVE`, with a line per problem such as "sound ran dry in 14 of 24
+windows" (a window is about five seconds). If a file holds several calls it
+grades the latest one both ends recorded. Anything it couldn't judge is
+listed rather than assumed fine, so a file from the sharer alone never
+passes. It needs the same checkout and Swift toolchain as merging.
 
 ### What's in the file
 

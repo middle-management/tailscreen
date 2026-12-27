@@ -242,6 +242,59 @@ final class ViewerSessionTests: XCTestCase {
         XCTAssertGreaterThan(nacks + plis, 0, "a real gap must surface a NACK or PLI to the host")
     }
 
+    // MARK: - A host that blocks in receive
+
+    private func makeSession(_ control: ControlCollector) -> ViewerSession {
+        let session = ViewerSession(
+            caps: fullCaps, decoder: StubDecoder(), videoSink: StubVideoSink(),
+            audioSink: nil, onControlToSend: control.send)
+        session.markKeyframeSeenForTesting()
+        return session
+    }
+
+    private func videoPacket(seq: UInt16) -> Data {
+        H264Packetizer().packetize(
+            nals: AVCCParser.nalUnits(from: makeAVCC(byteCount: 200, marker: 0x41)),
+            timestamp: 9000 + UInt32(seq) * 3000, ssrc: 42, startSequence: seq)[0]
+    }
+
+    /// TS-RRP-002: held from when the ping arrived, not from the tick before
+    /// the host started waiting for it.
+    func testHoldingTimeIsCountedFromThePingsArrival() throws {
+        let heldMs = { (passesArrival: Bool) throws -> UInt16 in
+            let control = ControlCollector()
+            let session = self.makeSession(control)
+            session.tick(nowNs: 1_000_000_000)
+            session.receiveRTP(self.videoPacket(seq: 0))
+            session.tick(nowNs: 1_000_000_000)  // spends the prompt first report
+            session.receiveRTP(
+                ScreenShareControlMessage.encodePing(serverUptimeNs: 77),
+                nowNs: passesArrival ? 1_900_000_000 : nil)
+            session.tick(nowNs: 2_000_000_000)
+            let report = try XCTUnwrap(
+                control.datagrams.compactMap(ScreenShareControlMessage.decodeReceiverReport).last)
+            XCTAssertEqual(report.lastPingTs, 77)
+            return report.delaySincePingMs
+        }
+        XCTAssertEqual(try heldMs(true), 100)
+        XCTAssertEqual(try heldMs(false), 1000, "why a blocking host has to pass it")
+    }
+
+    /// A gap gets its reordering grace from the packet that revealed it.
+    func testAGapRevealedAfterALongWaitIsNotAlreadyOld() {
+        let control = ControlCollector()
+        let session = makeSession(control)
+        session.tick(nowNs: 1_000_000_000)
+        session.receiveRTP(videoPacket(seq: 0), nowNs: 1_000_000_000)
+
+        session.receiveRTP(videoPacket(seq: 2), nowNs: 1_500_000_000)
+        session.tick(nowNs: 1_500_100_000)
+        XCTAssertEqual(control.count(of: .nack), 0, "seq 1 may just be out of order")
+
+        session.tick(nowNs: 1_500_000_000 + NACKScheduler.defaultReorderToleranceNs)
+        XCTAssertEqual(control.count(of: .nack), 1)
+    }
+
     func testDecodeFailureRequestsKeyframe() {
         let decoder = StubDecoder()
         decoder.shouldThrow = true

@@ -831,6 +831,10 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
     /// each FEC fan-out.
     var onFECParitySentForTesting: ((String, Int) -> Void)?
 
+    /// Test-only: replaces the receive loop's backoff, about 28 s before it
+    /// gives up. Set before `start`.
+    var receiveRetryDelayNsForTesting: UInt64?
+
     /// Invoked once the `TailscaleNode` exists but **before** `node.up()` —
     /// AppState subscribes an IPN-bus watcher here to open the login URL in
     /// the browser, since `up()` otherwise blocks on a login the user can't see.
@@ -1192,6 +1196,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
             _ = self.takeHelperCapture()
             switch Self.classifyHelperExit(reason: reason) {
             case .slotRefused:
+                self.recordCaptureFailed(.slotRefused, detail: reason)
                 let err = NSError(
                     domain: Self.helperUnrecoverableErrorDomain,
                     code: 1,
@@ -1211,6 +1216,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
                 self.onCaptureStopped?(err)
                 return
             case .permanent:
+                self.recordCaptureFailed(.permanent, detail: reason)
                 let err = NSError(
                     domain: Self.helperUnrecoverableErrorDomain,
                     code: 4,
@@ -1229,6 +1235,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
                 Self.slidingWindowCrashCount(&stamps, appending: now)
             }
             if crashCount > Self.maxHelperCrashesPerWindow || !self.isRunning {
+                self.recordCaptureFailed(.crashedRepeatedly, detail: reason)
                 let err = NSError(
                     domain: "Tailscreen.HelperScreenCapture", code: 1,
                     userInfo: [NSLocalizedDescriptionKey: reason])
@@ -1240,7 +1247,8 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
             // re-checks `isRunning` after the spawn — a synchronous restart
             // here could leave a freshly-spawned child orphaned if
             // Stop-Sharing raced this callback (the stuck recording-badge bug).
-            let work = self.scheduleHelperRestart(resetCrashBudget: false)
+            let work = self.scheduleHelperRestart(
+                resetCrashBudget: false, reason: .crashed, detail: reason)
             Task { [weak self] in
                 guard let err = await work.value, let self, self.isRunning else { return }
                 self.onCaptureStopped?(
@@ -1258,8 +1266,13 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
         if force8bit.withLock({ $0 }) {
             qualityEnv["TAILSCREEN_FORCE_8BIT"] = "1"
         }
-        try helper.start(
-            selectionData: filterData, forceH264: forceH264.withLock { $0 }, qualityEnv: qualityEnv)
+        do {
+            try helper.start(
+                selectionData: filterData, forceH264: forceH264.withLock { $0 }, qualityEnv: qualityEnv)
+        } catch {
+            recordCaptureFailed(.startFailed, detail: "\(error)")
+            throw error
+        }
         lifecycle.withLock { $0.helperCapture = helper }
         // Re-send the system-audio latch after every (re)spawn (mirrors
         // forceH264 handling).
@@ -1272,6 +1285,14 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
             helper.setBitrate(Self.fecCompensatedBitrate(adaptiveRate, groupSize: fecEncoderGroupSize()))
         }
         logger.log("HelperScreenCapture started (filter=\(filterData.count)B)")
+    }
+
+    /// Silent once the share is stopping: a backend dying then is expected.
+    private func recordCaptureFailed(_ reason: CaptureFailureReason, detail: String) {
+        guard isRunning else { return }
+        recorder?.record(
+            .captureFailed, role: .sharer,
+            fields: ["reason": .string(reason.rawValue), "detail": .string(detail)])
     }
 
     private func handleHelperAccessUnit(_ avcc: Data, isKeyframe: Bool) {
@@ -1288,8 +1309,12 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
     /// this is the AppState-driven path after that budget is exhausted, and
     /// resets it so the user gets a fresh run of auto-restarts.
     public func restartCapture() async throws {
+        try await restartCapture(reason: .hostRecovery)
+    }
+
+    private func restartCapture(reason: CaptureRestartReason) async throws {
         guard isRunning else { return }
-        if let result = await scheduleHelperRestart(resetCrashBudget: true).value {
+        if let result = await scheduleHelperRestart(resetCrashBudget: true, reason: reason).value {
             throw result
         }
     }
@@ -1330,7 +1355,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
         // Schedule directly (rather than via `restartCapture()`) so a stop
         // racing this call surfaces as the restart task's CancellationError
         // instead of silently succeeding past restartCapture's own guard.
-        if let result = await scheduleHelperRestart(resetCrashBudget: true).value {
+        if let result = await scheduleHelperRestart(resetCrashBudget: true, reason: .sourceChanged).value {
             throw result
         }
         return true
@@ -1363,7 +1388,9 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
     /// The slot is deliberately not cleared on completion — harmless, and
     /// clearing it risks a clobber race with a restart that just populated it.
     @discardableResult
-    private func scheduleHelperRestart(resetCrashBudget: Bool) -> Task<Error?, Never> {
+    private func scheduleHelperRestart(
+        resetCrashBudget: Bool, reason: CaptureRestartReason, detail: String? = nil
+    ) -> Task<Error?, Never> {
         // Snapshot-and-install under one lock hold: any concurrent call
         // serializes here, so each new task chains onto its true predecessor.
         return restartTask.withLock { slot in
@@ -1397,9 +1424,15 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
                     }
                     return error
                 }
-                if !self.isRunning {
+                guard self.isRunning else {
                     await self.takeHelperCapture()?.stop()
+                    return nil
                 }
+                var fields: [String: DiagnosticValue] = ["reason": .string(reason.rawValue)]
+                if let detail { fields["detail"] = .string(detail) }
+                self.recorder?.record(
+                    .captureRestarted, role: .sharer, severity: reason.isPlanned ? .info : nil,
+                    fields: fields)
                 return nil
             }
             slot = work
@@ -2005,6 +2038,15 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
                     // live lifecycle rather than a spawn-time flag, because a
                     // share can gain/lose its tailnet half over its life.
                     let tailnetAlive = lifecycle.withLock { $0.packetListener != nil }
+                    recorder?.record(
+                        .receiveLoopFailed, role: .sharer,
+                        fields: [
+                            "guest": .bool(isGuest),
+                            "share_ended": .bool(!(isGuest && tailnetAlive)),
+                            "consecutive": DiagnosticValue(consecutiveErrors),
+                            "in_window": DiagnosticValue(windowCount),
+                            "detail": .string("\(error)")
+                        ])
                     if isGuest && tailnetAlive {
                         // Guests losing their socket must not tear down the
                         // tailnet share; the token side just goes dark.
@@ -2016,7 +2058,8 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
                     break
                 }
                 try? await Task.sleep(
-                    nanoseconds: ReceiveLoopPolicy.retryDelayNs(consecutiveErrors: consecutiveErrors))
+                    nanoseconds: receiveRetryDelayNsForTesting
+                        ?? ReceiveLoopPolicy.retryDelayNs(consecutiveErrors: consecutiveErrors))
             }
         }
     }
@@ -2251,21 +2294,23 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
         }
     }
 
+    /// Pure: the round trip a receiver report implies, or nil when it implies
+    /// none (TS-RRP-003, TS-RRP-004). A viewer can overstate how long it held
+    /// the ping, so on a fast link the subtraction does go negative; the
+    /// unsubtracted time is mostly holding time and must not stand in for it.
+    public static func roundTripNs(report: ReceiverReport, nowNs: UInt64) -> UInt64? {
+        guard report.lastPingTs != 0, nowNs > report.lastPingTs else { return nil }
+        let elapsedNs = nowNs - report.lastPingTs
+        let heldNs = UInt64(report.delaySincePingMs) * 1_000_000
+        return elapsedNs > heldNs ? elapsedNs - heldNs : nil
+    }
+
     /// Fold a viewer's receiver report into its congestion inputs: record the
-    /// RR loss fraction and derive RTT from the echoed ping (RTT = now −
-    /// lastPingTs − the viewer's own reporting delay).
+    /// RR loss fraction and the round trip.
     private func handleReceiverReport(data: Data, from addr: String) {
         guard let report = ScreenShareControlMessage.decodeReceiverReport(data) else { return }
         let now = DispatchTime.now().uptimeNanoseconds
-        var computedRTT: UInt64 = 0
-        if report.lastPingTs != 0, now > report.lastPingTs {
-            let raw = now &- report.lastPingTs
-            let delayNs = UInt64(report.delaySincePingMs) &* 1_000_000
-            computedRTT = raw > delayNs ? raw &- delayNs : raw
-        }
-        // `let` copies — the @Sendable `withLock` closure can't capture the
-        // outer mutable `computedRTT`.
-        let rttNs = computedRTT
+        let rttNs = Self.roundTripNs(report: report, nowNs: now)
         let lossQ8 = Int(report.fracLostQ8)
         // A non-FEC peer can't legitimately have recovered anything, so a
         // stray/forged trailing field must not feed the FEC arm.
@@ -2276,7 +2321,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
             guard var viewer = state[addr] else { return }
             viewer.lossFractionQ8 = lossQ8
             viewer.lastRRAtNs = now
-            if rttNs > 0 { viewer.rttNs = rttNs }
+            if let rttNs { viewer.rttNs = rttNs }
             viewer.fecRecoveredThisWindow += fecRecovered
             viewer.nackRecoveredThisWindow += nackRecovered
             state[addr] = viewer
@@ -2304,7 +2349,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
         guard shouldFallback else { return }
         logger.log("Viewer \(addr) can't decode the current stream — falling back to H.264")
         Task { [weak self] in
-            try? await self?.restartCapture()
+            try? await self?.restartCapture(reason: .codecFallback)
         }
     }
 
@@ -2327,7 +2372,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
         guard shouldFallback else { return }
         logger.log("Falling back to 8-bit — \(reason)")
         Task { [weak self] in
-            try? await self?.restartCapture()
+            try? await self?.restartCapture(reason: .bitDepthFallback)
         }
     }
 
@@ -3347,7 +3392,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
                     // Re-seed so we don't re-fire every second before the
                     // restart settles (the fresh helper re-seeds it too).
                     lastHelperActivityNs.withLock { $0 = now }
-                    Task { [weak self] in try? await self?.restartCapture() }
+                    Task { [weak self] in try? await self?.restartCapture(reason: .stalled) }
                 }
             }
 

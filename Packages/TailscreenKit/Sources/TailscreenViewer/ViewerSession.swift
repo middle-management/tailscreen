@@ -247,9 +247,7 @@ public final class ViewerSession {
     /// here; `timedOut`/`connectionLost` belong to whoever owns the socket.
     private(set) public var closeReason: ViewerCloseReason?
 
-    /// Latest clock the host handed us (via `tick`), reused by `receiveRTP` so
-    /// the NACK scheduler and reorder buffer age gaps in real time without a
-    /// second clock argument on the hot path.
+    /// Latest clock the host handed us, via `tick` or with a datagram.
     private var nowNs: UInt64 = 0
     /// `serverUptimeNs` from the most recent PING, echoed in the next RR.
     private var lastPingTs: UInt64 = 0
@@ -365,8 +363,13 @@ public final class ViewerSession {
     /// Demux one inbound UDP datagram: a non-RTP control byte, a video RTP
     /// packet, or an audio RTP packet. Safe to call with arbitrary bytes —
     /// malformed input is dropped.
-    public func receiveRTP(_ data: Data) {
+    ///
+    /// Pass `nowNs`, the arrival time, if the host blocked waiting for this
+    /// datagram: its last `tick` predates the wait, so the ping it stamps and
+    /// the gaps it opens would look that much older than they are.
+    public func receiveRTP(_ data: Data, nowNs arrivalNs: UInt64? = nil) {
         guard !data.isEmpty else { return }
+        if let arrivalNs { nowNs = arrivalNs }
         drainFrameMailbox()
 
         if ScreenShareControlMessage.looksLikeControl(data) {

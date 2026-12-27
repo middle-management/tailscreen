@@ -8,6 +8,9 @@ import TailscreenProtocol
 //
 // or `make merge-diagnostics FILES="sharer.jsonl viewer.jsonl"`.
 //
+// With `--verdict` it grades the call instead (`make call-verdict`) and exits
+// 0 pass, 3 fail, 4 inconclusive; 1 and 2 stay "unreadable file" and "usage".
+//
 // Deliberately thin: the pairing, clock-skew solve, ordering, and rendering
 // belong to the library and are pinned by `DiagnosticsBundleTests` and
 // `DiagnosticsExportTests`. This file owns only argument handling and
@@ -21,17 +24,22 @@ func fail(_ message: String, code: Int32) -> Never {
     exit(code)
 }
 
-let paths = Array(CommandLine.arguments.dropFirst())
+var paths = Array(CommandLine.arguments.dropFirst())
+let wantsVerdict = paths.first == "--verdict"
+if wantsVerdict { paths.removeFirst() }
 guard !paths.isEmpty else {
     fail(
         """
-        usage: tailscreen-diagnostics-merge <bundle.jsonl> [more.jsonl ...]
+        usage: tailscreen-diagnostics-merge [--verdict] <bundle.jsonl> [more.jsonl ...]
 
         Merges exported Tailscreen diagnostics bundles into one ordered
         timeline on stdout. The machines' clocks do not need to agree — the
         offset is solved from the handshake the two sides share.
 
         One file is allowed: it renders that bundle's own timeline.
+
+        --verdict grades the call instead: PASS, FAIL or INCONCLUSIVE, with
+        reasons. Exits 0, 3 or 4.
         """,
         code: 2)
 }
@@ -50,6 +58,16 @@ for path in paths {
         bundles.append(try DiagnosticsBundle.parse(jsonLines: text))
     } catch {
         fail("\(path): not a diagnostics bundle — \(error)", code: 1)
+    }
+}
+
+if wantsVerdict {
+    let report = DiagnosticsVerdict.evaluate(bundles)
+    print(DiagnosticsVerdict.render(report), terminator: "")
+    switch report.outcome {
+    case .pass: exit(0)
+    case .fail: exit(3)
+    case .inconclusive: exit(4)
     }
 }
 

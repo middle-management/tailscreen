@@ -43,6 +43,10 @@ final class PCMPlayerTests: XCTestCase {
         XCTAssertEqual(try player.write(silence), 960)
     }
 
+    func testANewPlayerHasNothingToPlay() throws {
+        XCTAssertTrue(try ALSA.PCMPlayer(device: "null").isEmpty)
+    }
+
     func testEmptyBufferIsANoOp() throws {
         let player = try ALSA.PCMPlayer(device: "null")
         XCTAssertEqual(try player.write([]), 0)

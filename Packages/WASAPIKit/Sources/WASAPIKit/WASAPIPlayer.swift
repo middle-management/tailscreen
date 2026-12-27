@@ -118,6 +118,17 @@ public enum WASAPI {
             #endif
         }
 
+        /// The engine has taken everything written. False if it cannot say: the
+        /// next write reports what is wrong.
+        public var isEmpty: Bool {
+            #if os(Windows)
+            var frames: UInt32 = 0
+            return ts_wasapi_queued(handle, &frames) == 0 && frames == 0
+            #else
+            return false
+            #endif
+        }
+
         /// Write interleaved float frames, blocking until the engine has taken
         /// them all.
         ///

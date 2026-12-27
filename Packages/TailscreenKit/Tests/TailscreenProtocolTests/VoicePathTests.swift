@@ -303,17 +303,24 @@ final class VoicePathTests: XCTestCase {
             downlink.ingest(packetizer.packetize(au: au), nowNs: now)
         }
         XCTAssertEqual(downlink.voiceCount, 3, "each SSRC gets its own decoder")
-        // First voice passed straight through; the slot the second/third
-        // joined is still open, closing on the next frame, not a timer.
+        // The first voice passed straight through; the other two wait for its
+        // next frame.
         XCTAssertEqual(heard.count, 1, "three voices in one slot must not emit three frames")
         XCTAssertEqual(heard[0].count, 960)
 
-        // The next frame of voice 1 closes the slot: sum of 1 and 9, double
-        // for two identical decodes.
-        downlink.ingest(one.packetize(au: au), nowNs: now + ms(20))
+        downlink.ingest(zero.packetize(au: au), nowNs: now + ms(20))
         XCTAssertEqual(heard.count, 2)
+        // Voices 1 and 9 decode identically to the first frame of voice 0, and
+        // its second frame is whatever a lone decoder makes of the same input.
+        let lone = VoiceDownlink()
+        var loneHeard: [[Float]] = []
+        lone.onMixedPCM = { loneHeard.append($0) }
+        let again = AudioRTPPacketizer(ssrc: 0, payloadType: RTPHeader.voicePayloadType)
+        lone.ingest(again.packetize(au: au), nowNs: now)
+        lone.ingest(again.packetize(au: au), nowNs: now + ms(20))
         for i in stride(from: 0, to: 960, by: 97) {
-            XCTAssertEqual(heard[1][i], 2 * heard[0][i], accuracy: 1e-6, "slot frame must be the SUM")
+            let expected = max(-1, min(1, loneHeard[1][i] + 2 * heard[0][i]))
+            XCTAssertEqual(heard[1][i], expected, accuracy: 1e-5, "slot frame must be the SUM")
         }
     }
 
@@ -349,8 +356,7 @@ final class VoicePathTests: XCTestCase {
         XCTAssertLessThan(heard.count, 2 * frames, "two voices must not double the frame rate")
         XCTAssertEqual(heard.count, frames, "one frame per 20 ms slot, whoever spoke in it")
 
-        // Each slot after the first is opened by B's frame k, joined by A's
-        // frame k+1, released when B's next frame arrives.
+        // A's first frame left alone, so B's frame k pairs with A's k+1.
         XCTAssertEqual(heard[0], soloA[0], "a frame that passes through alone is byte-identical")
         for k in 0..<(frames - 1) {
             let mixed = heard[k + 1]
@@ -671,7 +677,7 @@ final class VoicePathTests: XCTestCase {
 
     func testFadeToSilenceRampsMonotonicallyToZero() {
         var samples = [Float](repeating: 1, count: 8)
-        VoiceDownlink.fadeToSilence(&samples)
+        VoiceReceiveDecisions.fadeToSilence(&samples)
         for i in 1..<samples.count {
             XCTAssertLessThan(samples[i], samples[i - 1], "the ramp must decrease monotonically")
         }
@@ -680,7 +686,7 @@ final class VoicePathTests: XCTestCase {
 
     func testApplyFadeInRampsTheLeadingEdgeOnly() {
         var samples = [Float](repeating: 1, count: 960)
-        VoiceDownlink.applyFadeIn(&samples)
+        VoiceReceiveDecisions.applyFadeIn(&samples)
         XCTAssertEqual(samples[0], 1.0 / 64.0, accuracy: 1e-6)
         XCTAssertEqual(samples[63], 1.0, accuracy: 1e-6)
         for i in 1..<64 {

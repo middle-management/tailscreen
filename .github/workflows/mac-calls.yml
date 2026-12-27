@@ -1,0 +1,152 @@
+name: Mac calls (nightly)
+
+# Two real app instances call each other on one hosted Mac, on a clean, a
+# lossy, a slow and a hopeless network, and each call is graded from its
+# diagnostics. Nightly rather than per pull request: hosted Macs are scarce.
+on:
+  schedule:
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+  # Only when the test itself changes: a schedule runs what is on `main`.
+  pull_request:
+    paths:
+      - '.github/workflows/mac-calls.yml'
+      - 'scripts/e2e-mac-link.sh'
+      - 'scripts/net-impair.sh'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac-calls:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      TAILSCREEN_E2E_TOOLS: ${{ github.workspace }}/.e2e-tools
+      PKG_CONFIG_PATH: ${{ github.workspace }}/Packages/TailscaleKit:/opt/homebrew/lib/pkgconfig
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Date files by content, so the build cache applies
+        run: |
+          ./scripts/stable-mtimes.sh
+          # SwiftPM does not notice a new libtailscale.a, so the submodule is part of the key.
+          { swift --version; git rev-parse HEAD:Packages/TailscaleKit/upstream/libtailscale; } 2>&1 \
+            | shasum | cut -c1-12 | sed 's/^/TOOLS_ID=/' >> "$GITHUB_ENV"
+      - name: Restore the build
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Apps/macOS/.build
+            Packages/TailscreenKit/.build
+          key: mac-link-${{ runner.arch }}-${{ env.TOOLS_ID }}-${{ hashFiles('Apps/macOS/**/*.swift', 'Packages/**/*.swift', 'Apps/macOS/Package.resolved') }}
+          restore-keys: mac-link-${{ runner.arch }}-${{ env.TOOLS_ID }}-
+      - name: Bootstrap libtailscale
+        uses: ./.github/actions/bootstrap
+        with:
+          libtailscale: host
+      # Bootstrap skips Go on a cache hit, and the relay needs it.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: web/viewer/go.mod
+          cache: false
+      - name: Install libopus, coreutils and the relay's modules
+        run: |
+          brew install opus coreutils &
+          brew=$!
+          cd web/viewer
+          for attempt in 1 2 3; do
+            go mod download && { wait "$brew"; exit; }
+            sleep $((attempt * 10))
+          done
+          exit 1
+      - name: Build the app
+        id: build
+        run: make build
+      # Its own step, so a test that does not compile cannot cost the calls.
+      - name: Build the tests
+        id: tests
+        run: cd Apps/macOS && swift build --build-tests
+      # Here, not in a post step: those are skipped when a call fails.
+      - name: Save the build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Apps/macOS/.build
+            Packages/TailscreenKit/.build
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Voice playback and video decoding
+        run: cd Apps/macOS && swift test --skip-build --filter 'VoicePlaybackTests|VoiceChannelTests|RecoveringVideoDecoderTests|VideoCodecTests|ViewerSessionAdapterTests'
+      - name: Drop a decoder with frames in flight, ten times
+        if: ${{ !cancelled() }}
+        run: |
+          cd Apps/macOS
+          for _ in $(seq 10); do swift test --skip-build --filter testAdapterDecodesRealFrameToPixelBufferBox; done
+      - name: Collect crash reports
+        if: failure()
+        run: |
+          sleep 10
+          mkdir -p "$RUNNER_TEMP/mac-link/crashes"
+          cp ~/Library/Logs/DiagnosticReports/*.ips "$RUNNER_TEMP/mac-link/crashes/" 2>/dev/null || true
+      - name: Clean network, both sides talking
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TAILSCREEN_E2E_TONE: '1'
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/clean
+        run: ./scripts/e2e-mac-link.sh
+      - name: Lossy network, must still be good
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/lossy
+          TAILSCREEN_E2E_LOSS: '3'
+          TAILSCREEN_E2E_DELAY: '40'
+        run: ./scripts/e2e-mac-link.sh
+      - name: Slow network, must still be good
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/slow
+          TAILSCREEN_E2E_LOSS: '3'
+          TAILSCREEN_E2E_DELAY: '100'
+        run: ./scripts/e2e-mac-link.sh
+      - name: Hopeless network, must be graded bad
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/hopeless
+          TAILSCREEN_E2E_LOSS: '5'
+          TAILSCREEN_E2E_DELAY: '400'
+          TAILSCREEN_E2E_EXPECT: FAIL
+        run: ./scripts/e2e-mac-link.sh
+      - name: Write the summary
+        if: always()
+        run: |
+          {
+            sw_vers
+            for network in clean lossy slow hopeless; do
+              echo "### $network"
+              echo '```'
+              cat "$RUNNER_TEMP/mac-link/$network/report.txt" || echo "no report"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac-calls
+          path: |
+            ${{ runner.temp }}/mac-link/*/*.log
+            ${{ runner.temp }}/mac-link/*/*.png
+            ${{ runner.temp }}/mac-link/*/*.txt
+            ${{ runner.temp }}/mac-link/crashes/**
+            ${{ runner.temp }}/mac-link/*/diagnostics/**
+          if-no-files-found: warn
+          retention-days: 7

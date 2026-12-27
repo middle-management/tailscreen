@@ -92,7 +92,7 @@ public enum VoiceReceiveDecisions {
         /// Duplicate or reordered-late packet — do not decode (the gap it
         /// once left has already been concealed or resynced past).
         case dropStale
-        /// Small forward gap — emit `missing` silence frames, then decode.
+        /// Small forward gap — fill `missing` frames, then decode.
         case concealThenDecode(missing: Int)
         /// Gap too large to fill — resync the sequence clock, count it,
         /// and decode without concealment.
@@ -108,10 +108,8 @@ public enum VoiceReceiveDecisions {
         public var lastRTPTimestamp: UInt32
         /// RFC 3550 smoothed inter-arrival jitter, in ms.
         public var smoothedJitterMs = 0.0
-        /// Very last emitted sample — the leading edge of a concealment
-        /// gap ramps from here down to zero so the boundary has no step.
-        public var lastEmittedSample: Float = 0
-        /// Fade in the next decoded frame (set after conceal/resync).
+        /// Fade in the next decoded frame: set after a resync, or a gap that
+        /// concealment did not fully cover.
         public var needsFadeIn = false
 
         public init(lastSequence: UInt16, lastArrivalNs: UInt64, lastRTPTimestamp: UInt32) {
@@ -350,8 +348,8 @@ public enum VoiceReceiveDecisions {
             .sorted()
     }
 
-    /// Pure concealment-emission cap: at most `slackBuffers - 1` silence
-    /// frames per gap, reserving one slot of playback slack so silence fill
+    /// Pure concealment-emission cap: at most `slackBuffers - 1`
+    /// frames per gap, reserving one slot of playback slack so the fill
     /// alone can never push the gap's next real frame into an overrun drop.
     public static func concealmentEmitCount(
         missing: Int, slackBuffers: Int = VoiceReceiveDecisions.playbackSlackBuffers
@@ -359,21 +357,20 @@ public enum VoiceReceiveDecisions {
         min(max(missing, 0), max(slackBuffers - 1, 0))
     }
 
-    /// Pure first-concealment-frame synthesis: a linear ramp from the last
-    /// emitted sample down to zero across `fadeSamples`, then silence —
-    /// keeps the gap boundary click-free.
-    public static func concealmentFadeOut(
-        from lastSample: Float,
-        frameSamples: Int = VoiceReceiveDecisions.samplesPerFrame,
-        fadeSamples: Int = VoiceReceiveDecisions.fadeSampleCount
-    ) -> [Float] {
-        var frame = [Float](repeating: 0, count: frameSamples)
-        let span = min(fadeSamples, frameSamples)
-        guard lastSample != 0, span > 0 else { return frame }
-        for i in 0..<span {
-            frame[i] = lastSample * (1.0 - Float(i + 1) / Float(span))
+    /// Linear whole-frame ramp to silence, ending at exactly zero.
+    public static func fadeToSilence(_ samples: inout [Float]) {
+        let count = samples.count
+        for i in samples.indices {
+            samples[i] *= 1.0 - Float(i + 1) / Float(count)
         }
-        return frame
+    }
+
+    /// Ramp the first `fadeSampleCount` samples up from zero.
+    public static func applyFadeIn(_ samples: inout [Float]) {
+        let span = min(fadeSampleCount, samples.count)
+        for i in 0..<span {
+            samples[i] *= Float(i + 1) / Float(span)
+        }
     }
 
     /// Pure underrun verdict: a drain-to-zero is an audible underrun only

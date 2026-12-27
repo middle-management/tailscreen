@@ -1,7 +1,7 @@
 import Foundation
 
 /// Pending-buffer bookkeeping for one player-node playback queue — macOS's
-/// `MicCapture` keeps one per `AVAudioPlayerNode`, since it exposes no queue
+/// `VoicePlayback` keeps one per `AVAudioPlayerNode`, since it exposes no queue
 /// depth of its own. Every playback decision hangs off this count: whether an
 /// arrival overruns, whether the player is primed enough to start, whether a
 /// drain-to-zero was an audible underrun. Pure and portable so these are

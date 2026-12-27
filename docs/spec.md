@@ -698,6 +698,13 @@ missing. These are the generic-NACK FCI semantics of
   retransmission request.
 - **TS-NCK-008**: A viewer MUST NOT send a `NACK` for a sequence number it
   has already received, including one recovered by FEC.
+- **TS-NCK-009**: A viewer SHOULD NOT repeat a `NACK` for a sequence number
+  before a round trip has passed, nor when the retransmission could no
+  longer arrive within its reorder hold (TS-VID-043). A viewer that
+  estimates the round trip from retransmissions SHOULD time each from the
+  first `NACK` for that sequence number, including one that arrives after
+  the gap was abandoned: timing from a repeat underestimates a slow path
+  and multiplies requests on it.
 
 ### 9.2 Receiver reports and RTT
 

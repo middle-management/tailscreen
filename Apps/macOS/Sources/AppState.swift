@@ -39,8 +39,17 @@ typealias ViewerSessionEnding = ViewerSessionEndReason
 
 @MainActor
 class AppState: ObservableObject {
-    @Published var sharingState: SharingState = .idle
-    @Published var connectionState: ConnectionState = .idle
+    @Published var sharingState: SharingState = .idle {
+        didSet { updateSessionActivity() }
+    }
+    @Published var connectionState: ConnectionState = .idle {
+        didSet { updateSessionActivity() }
+    }
+    private let sessionActivity = SessionActivity()
+    private func updateSessionActivity() {
+        sessionActivity.update(
+            isInCall: sharingState == .starting || sharingState == .sharing || connectionState != .idle)
+    }
     /// True while a mid-share "Change Source…" flow is in flight. Disables
     /// the SharingCard's button so a second picker can't spawn on top.
     @Published var isChangingSource = false
@@ -1033,10 +1042,23 @@ class AppState: ObservableObject {
 
         // Scripted local E2E harness affordances; see CLAUDE.md ("Local
         // screen-share E2E").
-        if ProcessInfo.processInfo.environment["TAILSCREEN_AUTOSTART_SHARE"] == "1" {
+        switch ProcessInfo.processInfo.environment["TAILSCREEN_AUTOSTART_SHARE"] {
+        case "1":
             Task { @MainActor [weak self] in
                 await self?.runAutoStartShare()
             }
+        case "link":
+            // Signed out on purpose: `startSharing` then runs link-only.
+            Task { @MainActor [weak self] in
+                await self?.presentNativePicker()
+            }
+        default:
+            break
+        }
+        if let link = ProcessInfo.processInfo.environment["TAILSCREEN_AUTOJOIN_LINK"], !link.isEmpty,
+            !joinShare(input: link)
+        {
+            logger.log("TAILSCREEN_AUTOJOIN_LINK: not a share link; ignoring")
         }
         let autoConnectTarget = ProcessInfo.processInfo.environment["TAILSCREEN_AUTOCONNECT_TO"]
         if let target = autoConnectTarget, !target.isEmpty {
@@ -1694,6 +1716,7 @@ class AppState: ObservableObject {
                 } catch {
                     presentError(.voiceInitFailed(error))
                 }
+                Task { @MainActor [weak self] in await self?.autostartMicIfRequested() }
 
                 // Non-nil once the link-only path has minted, so the paths
                 // below unwind exactly what this attempt created.
@@ -2157,6 +2180,16 @@ class AppState: ObservableObject {
         micCapture?.setOutputDevice(deviceID)
     }
 
+    /// `TAILSCREEN_AUTOSTART_MIC=1`: unmute as each session comes up, for a
+    /// scripted run. Debug only — a release build must never unmute by itself.
+    private func autostartMicIfRequested() async {
+        #if DEBUG
+        guard ProcessInfo.processInfo.environment["TAILSCREEN_AUTOSTART_MIC"] == "1", !isMicOn
+        else { return }
+        await toggleMic()
+        #endif
+    }
+
     func toggleMic() async {
         guard let voice = voiceChannel, let cap = micCapture else {
             // "Not yet" is not a failure. The voice channel is built when a
@@ -2556,6 +2589,7 @@ class AppState: ObservableObject {
                     } catch {
                         self.presentError(.voiceViewerInitFailed(error))
                     }
+                    Task { @MainActor [weak self] in await self?.autostartMicIfRequested() }
                 }
             }
 
@@ -4693,6 +4727,12 @@ class AppState: ObservableObject {
     /// whether the popover is open.
     private func handlePendingViewersChanged(_ pending: [PendingViewerInfo]) {
         pendingViewers = pending
+        #if DEBUG
+        // Guest approval is mandatory, so this must never reach a release build.
+        if ProcessInfo.processInfo.environment["TAILSCREEN_APPROVE_GUESTS"] == "1" {
+            for guest in pending where guest.isGuest { approvePendingViewer(guest.id) }
+        }
+        #endif
         // Pending guests already hold a live tunnel, so fingerprints are
         // resolvable now.
         if shareLinkToken != nil, pending.contains(where: \.isGuest) {

@@ -133,8 +133,10 @@ and new peers degrades to plain PLI (wire details on the
   sequence space, tolerates reordering, and requests exactly the missing
   packets; the sharer answers from a bounded `RetransmitBuffer` of
   recently-sent packets (templates shared across viewers — only header
-  bytes differ) under a per-viewer token budget. Gaps that age out or blow
-  the budget fall back to PLI.
+  bytes differ) under a per-viewer token budget. Repeats are paced by the
+  round trip measured from earlier repairs, and stop once an answer could
+  no longer arrive in time. Gaps that age out or blow the budget fall back
+  to PLI.
 - **Receiver feedback.** Each viewer reports loss fraction, jitter, and an
   RTT echo about once a second (`RRAccounting` on the viewer counts
   first-arrivals only, so retransmits don't distort the numbers). The
@@ -162,7 +164,7 @@ Voice runs in both directions (Opus, mono, 48 kHz), with viewer-to-viewer
 relay through the sharer, alongside the sharer's **system audio**. The
 receive side runs an adaptive jitter buffer, conceals short sequence gaps
 instead of glitching, puts a failing decoder on a cooldown rather than
-hammering it, and sums voices that fall in the same 20 ms slot into one
+hammering it, and sums simultaneous voices into one 20 ms
 frame before they reach the single playback queue every host has — a queue
 plays what it's given in turn, so separate voices would interleave rather
 than mix. All of this lives in the portable core (`VoiceReceiveDecisions`),
