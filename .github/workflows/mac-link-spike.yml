@@ -62,6 +62,7 @@ jobs:
           path: |
             ${{ runner.temp }}/mac-link/*.log
             ${{ runner.temp }}/mac-link/*.png
-            ${{ runner.temp }}/mac-link/report.txt
+            ${{ runner.temp }}/mac-link/*.txt
+            ${{ runner.temp }}/mac-link/diagnostics/**
           if-no-files-found: warn
           retention-days: 7

@@ -92,7 +92,7 @@ make test-e2e-harness   # two real Tailscreen processes, asserted by log marker
 
 The harness greps the merged log for `E2E_MARKER firstFrame width=… height=…` from `AppState`'s viewer-side `onVideoSizeChanged`.
 
-**Mac app → Mac app by share link** (`scripts/e2e-mac-link.sh`): two debug instances, `localderp`, no tailnet, headscale or sign-in. Reports each stage (relay, capture + link, admission, first frame, sustained) so a failure names the layer. Experimental: `.github/workflows/mac-link-spike.yml` runs it to find out whether a hosted macOS runner can carry it.
+**Mac app → Mac app by share link** (`scripts/e2e-mac-link.sh`): two debug instances, `localderp`, no tailnet, headscale or sign-in. Reports each stage (relay, capture + link, admission, first frame, sustained), then exports both instances' diagnostics and grades the call, so it also fails on a call that connects and is bad. Each failure names the layer. Experimental: `.github/workflows/mac-link-spike.yml` runs it to find out whether a hosted macOS runner can carry it.
 
 **Linux sharer → Linux viewer** (`scripts/e2e-linux-sharer.sh`, local-only): local headscale + Xvfb with real content, `tailscreen-sharer-linux` (X11 `CaptureEncoding`) + `tailscreen-viewer-probe` (counting sink instead of a window); asserts admission, decoded frames at display geometry, and non-uniform pixels (real capture, not a flat rectangle). Also pins that with no injector supplied, advertised `serverCaps` omits `.remoteControl`.
 
@@ -109,6 +109,7 @@ The harness greps the merged log for `E2E_MARKER firstFrame width=… height=…
 | `TAILSCREEN_AUTOSTART_SHARE=link` | Main process (`AppState.init`) | As `=1`, but doesn't wait for sign-in: a signed-out instance shares link-only. |
 | `TAILSCREEN_AUTOJOIN_LINK=<token or link>` | Main process (`AppState.init`) | Join a share link at launch. |
 | `TAILSCREEN_APPROVE_GUESTS=1` | Main process, **debug builds only** | Approve every guest as it parks. Compiled out of release builds, because guest approval is mandatory. |
+| `TAILSCREEN_DIAGNOSTICS_EXPORT_DIR=<dir>` | mac main process | On SIGTERM/SIGINT, export the diagnostics bundle there before teardown. Pair with `TAILSCREEN_DIAGNOSTICS=1`. Quitting from the menu does not trigger it. |
 | `TAILSCREEN_HELPER_EXE=<path>` | `HelperScreenCapture` / `PickerHelperClient` | Override `Bundle.main.executableURL` for helper spawns (needed under xctest). |
 | `TAILSCREEN_SOAK=1` | `SoakTests` | Opt in to the nightly soak tier (ParserFuzz ~50× budget + seeded LossyChannel matrix). Off for `make test`/PR CI. |
 | `TAILSCREEN_RUN_PICKER_LIFECYCLE_TEST=1` | `PickerHelperSmokeTests` | Opt in to the on-screen picker lifecycle test. |

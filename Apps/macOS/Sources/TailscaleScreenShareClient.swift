@@ -831,6 +831,13 @@ final class TailscaleScreenShareClient: @unchecked Sendable {
                 let deadConsecutive = consecutiveErrors >= ReceiveLoopPolicy.maxConsecutiveErrors
                 let deadWindowed = windowCount >= ReceiveLoopPolicy.maxErrorsPerWindow
                 if deadConsecutive || deadWindowed {
+                    recorder?.record(
+                        .receiveLoopFailed, role: .viewer,
+                        fields: [
+                            "consecutive": DiagnosticValue(consecutiveErrors),
+                            "in_window": DiagnosticValue(windowCount),
+                            "detail": .string("\(error)")
+                        ])
                     postPeerClosed(.connectionLost)
                     break
                 }

@@ -148,6 +148,43 @@ final class DiagnosticsVerdictTests: XCTestCase {
         XCTAssertEqual(report.findings, [])
     }
 
+    func testCaptureFailureFailsAndNamesItsReason() {
+        let failed = Entry(name: .captureFailed, role: .sharer, fields: ["reason": "slot_refused"])
+        XCTAssertEqual(
+            failures(DiagnosticsVerdict.evaluate([bundle("s", [failed])])),
+            ["screen capture failed (slot_refused)"], "even when no viewer ever joined")
+    }
+
+    func testOnlyUnplannedRestartsAreFlagged() {
+        for reason in CaptureRestartReason.allCases {
+            let restart = Entry(
+                name: .captureRestarted, role: .sharer, fields: ["reason": .string(reason.rawValue)])
+            let report = DiagnosticsVerdict.evaluate([
+                bundle("s", sharer() + [restart]), bundle("v", viewer())
+            ])
+            XCTAssertEqual(report.findings.isEmpty, reason.isPlanned, reason.rawValue)
+            XCTAssertEqual(report.outcome, .pass, "a recovered restart only warns")
+        }
+    }
+
+    func testADeadSocketFailsUnlessTheShareSurvivedIt() {
+        let dead: (Bool) -> [DiagnosticsBundle] = { ended in
+            [
+                self.bundle(
+                    "s",
+                    self.sharer() + [
+                        Entry(
+                            name: .receiveLoopFailed, role: .sharer,
+                            fields: ["share_ended": .bool(ended)])
+                    ]), self.bundle("v", self.viewer())
+            ]
+        }
+        XCTAssertEqual(DiagnosticsVerdict.evaluate(dead(true)).outcome, .fail)
+        let survived = DiagnosticsVerdict.evaluate(dead(false))
+        XCTAssertEqual(survived.outcome, .pass)
+        XCTAssertEqual(survived.findings.count, 1)
+    }
+
     func testAFreezeNeedsVideoStillArriving() {
         let frozen = viewer(transport: ["frames": 0])
         XCTAssertEqual(

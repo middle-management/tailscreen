@@ -821,6 +821,13 @@ public final class TsnetTransport {
                             "⚠ receive gave up (consecutive=\(tally.consecutiveErrors), "
                                 + "window=\(tally.errorStampsNs.count)): \(error)"
                         )
+                        DiagnosticsCenter.shared.recorder?.record(
+                            .receiveLoopFailed, role: .viewer,
+                            fields: [
+                                "consecutive": DiagnosticValue(tally.consecutiveErrors),
+                                "in_window": DiagnosticValue(tally.errorStampsNs.count),
+                                "detail": .string("\(error)")
+                            ])
                         receiveFailure.raise()
                         break
                     }

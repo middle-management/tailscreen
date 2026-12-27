@@ -76,6 +76,14 @@ enum TailscreenEntry {
                 MainActor.assumeIsolated {
                     for src in Self.signalSources { src.cancel() }
                     Self.signalSources.removeAll()
+                    // Before teardown, so the bundle ends with the live call.
+                    do {
+                        if let url = try DiagnosticsHost.exportIfRequested() {
+                            TSLogger().log("Diagnostics exported to \(url.path)")
+                        }
+                    } catch {
+                        TSLogger().log("Diagnostics export failed: \(error)")
+                    }
                     NotificationCenter.default.post(
                         name: .tailscreenWillTerminateBySignal, object: nil)
                     // Hand off to AppKit's normal shutdown path, which tears

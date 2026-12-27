@@ -30,6 +30,7 @@ feature; the recorder makes it possible.
 | `DiagnosticsBundle.swift` | The JSONL file format, header, tolerant parse |
 | `DiagnosticEvent+Codable.swift` | On-disk shape of one event line |
 | `DiagnosticsMerge.swift` | Interleaving two sides + clock-skew correction |
+| `CaptureDiagnostics.swift` | The `reason` values on `capture.restarted` / `capture.failed` |
 | `DiagnosticsVerdict.swift` | Grading one call PASS / FAIL / INCONCLUSIVE, with reasons |
 | `DiagnosticsExport.swift` | Filenames, the write, the rendered timeline |
 | `AudioDeviceDiagnostics.swift` | Which audio devices existed / were selected, and when that changed |
@@ -133,7 +134,8 @@ Pairing derives from **events, not header roles** — one process can be sharer 
 - **Judge by the share of bad windows, not a total** — one hiccup and a fault that never stopped can sum to the same number.
 - **`Thresholds` are starting points** read off the rc.14–rc.18 reports, not fitted to labelled calls. Tune them against real bundles, and add the bundle's shape to `DiagnosticsVerdictTests`.
 - **Pair on SSRC and time**: SSRCs restart per share, so the number alone matches unrelated calls.
-- **Don't add a check on an event nothing records.** `capture.failed`, `capture.restarted` and `transport.receive_loop.failed` are registered but have no call site, so a dead capture is currently invisible here.
+- **`capture.restarted` is not bad news by itself**: changing source and the codec/bit-depth fallbacks restart capture on purpose. `CaptureRestartReason.isPlanned` decides, and an unknown reason counts as unplanned.
+- **Don't add a check on an event nothing records**; grep for the call site first, since the registry also holds names with none.
 
 ## Host wiring
 

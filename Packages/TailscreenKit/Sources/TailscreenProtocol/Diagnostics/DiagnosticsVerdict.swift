@@ -125,7 +125,7 @@ public enum DiagnosticsVerdict {
     private static let callNames: Set<String> = Set(
         [
             DiagnosticEventName.helloSent, .helloAckReceived, .helloReceived, .helloAckSent,
-            .viewerAdmitted
+            .viewerAdmitted, .captureFailed
         ].map(\.rawValue))
 
     private static func callSessions(of bundle: DiagnosticsBundle) -> [UInt32] {
@@ -333,6 +333,23 @@ public enum DiagnosticsVerdict {
         // MARK: Sharer
 
         private mutating func gradeSharer(_ side: Side) {
+            let failures = side.all(.captureFailed)
+            if !failures.isEmpty {
+                add(
+                    .video, side, failure: true,
+                    "screen capture failed\(list(failures.compactMap { $0.string("reason") }))")
+            }
+            // Bundles are read by builds of any age: only a reason known to
+            // be deliberate is excused.
+            let restarts = side.all(.captureRestarted).filter {
+                $0.string("reason").flatMap(CaptureRestartReason.init(rawValue:))?.isPlanned != true
+            }
+            if !restarts.isEmpty {
+                add(
+                    .video, side, failure: false,
+                    "screen capture broke and restarted \(times(restarts.count))"
+                        + list(restarts.compactMap { $0.string("reason") }))
+            }
             if side.all(.viewerDisconnected, .sharer).contains(where: {
                 $0.string("reason") == "idle_timeout"
             }) {
@@ -405,13 +422,21 @@ public enum DiagnosticsVerdict {
         }
 
         private mutating func gradeFaults(_ side: Side) {
+            for loop in side.all(.receiveLoopFailed) {
+                if loop.bool("share_ended") == false {
+                    add(
+                        .connection, side, failure: false,
+                        "the share link's connection failed; the rest of the share went on")
+                } else {
+                    add(.connection, side, failure: true, "the network connection failed mid-call")
+                }
+            }
             let faults = side.all(.faultSurfaced)
             guard !faults.isEmpty else { return }
-            let codes = Set(faults.compactMap { $0.string("code") }).sorted()
             add(
                 .connection, side, failure: false,
-                "the app showed an error \(faults.count == 1 ? "once" : "\(faults.count) times")"
-                    + (codes.isEmpty ? "" : " (\(codes.joined(separator: ", ")))"))
+                "the app showed an error \(times(faults.count))"
+                    + list(faults.compactMap { $0.string("code") }))
         }
 
         // MARK: Shared
@@ -428,6 +453,13 @@ public enum DiagnosticsVerdict {
             add(
                 area, side, failure: failing && share >= limits.failShare,
                 "\(what) in \(bad) of \(windows.count) windows")
+        }
+
+        private func times(_ count: Int) -> String { count == 1 ? "once" : "\(count) times" }
+
+        private func list(_ reasons: [String]) -> String {
+            let unique = Set(reasons).sorted()
+            return unique.isEmpty ? "" : " (\(unique.joined(separator: ", ")))"
         }
 
         private func seconds(_ ms: Int64) -> String {

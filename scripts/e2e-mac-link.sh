@@ -3,6 +3,9 @@
 # loopback relay: no tailnet, headscale or sign-in. Prints one PASS/FAIL line
 # per stage, so a failure says which layer stopped.
 #
+# Ends by grading both instances' diagnostics (`make call-verdict`), so a call
+# that connects and is bad fails too.
+#
 # Needs a debug build (guest auto-approval is compiled out of release),
 # `gstdbuf` (brew install coreutils), Go, and Screen Recording permission.
 set -euo pipefail
@@ -64,6 +67,10 @@ wait_for 15 "$OUT/relay.log" 'LOCALDERP derpmap=' "$RELAY" || fail "relay"
 MAP="$(sed -nE 's/.*LOCALDERP derpmap=([^ ]+).*/\1/p' "$OUT/relay.log")"
 report "PASS relay"
 
+# Built before the call: compiling during it would load the machine under test.
+swift build --package-path "$ROOT/Packages/TailscreenKit" --product tailscreen-diagnostics-merge
+GRADER="$(swift build --package-path "$ROOT/Packages/TailscreenKit" --show-bin-path)/tailscreen-diagnostics-merge"
+
 # A static screen starves the encoder, so keep something moving on it.
 cat > "$OUT/motion.swift" <<'SWIFT'
 import AppKit
@@ -90,6 +97,7 @@ PIDS+=("$!")
 TAILSCREEN_INSTANCE=e2e-sharer TAILSCREEN_AUTOSTART_SHARE=link \
     TAILSCREEN_AUTOSHARE_DISPLAY=1 TAILSCREEN_AUTOSHARE_LINK=1 \
     TAILSCREEN_APPROVE_GUESTS=1 TAILSCREEN_DEBUG_FEC=1 \
+    TAILSCREEN_DIAGNOSTICS=1 TAILSCREEN_DIAGNOSTICS_EXPORT_DIR="$OUT/diagnostics/sharer" \
     gstdbuf -oL -eL "$BIN" -linkShareRelayURL "$MAP" > "$OUT/sharer.log" 2>&1 &
 SHARER=$!
 PIDS+=("$SHARER")
@@ -99,6 +107,7 @@ report "PASS capture + link"
 shot "sharing"
 
 TAILSCREEN_INSTANCE=e2e-viewer TAILSCREEN_AUTOJOIN_LINK="$TOKEN" TAILSCREEN_DEBUG_FEC=1 \
+    TAILSCREEN_DIAGNOSTICS=1 TAILSCREEN_DIAGNOSTICS_EXPORT_DIR="$OUT/diagnostics/viewer" \
     gstdbuf -oL -eL "$BIN" -linkShareRelayURL "$MAP" > "$OUT/viewer.log" 2>&1 &
 VIEWER=$!
 PIDS+=("$VIEWER")
@@ -116,3 +125,22 @@ if grep -aE 'Receive\(VS\): (denied|sharer stopped|idle)|Client disconnected' "$
     fail "sustained: session ended"
 fi
 report "PASS still connected after ${SUSTAIN}s"
+
+# Only the apps, not their groups: a capture helper killed with its parent
+# would be recorded as a crash. Each app exports on SIGTERM.
+kill -TERM "$SHARER" "$VIEWER"
+for side in sharer viewer; do
+    deadline=$((SECONDS + 15))
+    until compgen -G "$OUT/diagnostics/$side/*.jsonl" > /dev/null; do
+        [ "$SECONDS" -lt "$deadline" ] || fail "diagnostics: $side exported nothing"
+        sleep 1
+    done
+done
+report "PASS diagnostics exported"
+
+BUNDLES=("$OUT"/diagnostics/*/*.jsonl)
+"$GRADER" "${BUNDLES[@]}" > "$OUT/timeline.txt" || true
+rc=0
+"$GRADER" --verdict "${BUNDLES[@]}" > "$OUT/verdict.txt" || rc=$?
+report "$(cat "$OUT/verdict.txt")"
+[ "$rc" -eq 0 ] || fail "call verdict (exit $rc)"
