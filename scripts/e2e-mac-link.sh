@@ -8,6 +8,8 @@
 #
 # TAILSCREEN_E2E_LOSS (percent) and TAILSCREEN_E2E_DELAY (ms, one way) put the
 # call on a bad network, which needs passwordless sudo.
+# TAILSCREEN_E2E_TONE=1 has both sides talk, each sending a 440 Hz tone in place
+# of a microphone, so the grade covers sound too.
 # TAILSCREEN_E2E_EXPECT=FAIL inverts the grade, for a network no call survives:
 # it proves the verdict notices.
 #
@@ -19,12 +21,18 @@ set -m # each background job gets its own process group, killed as one
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="${TAILSCREEN_BIN:-$ROOT/Apps/macOS/.build/debug/Tailscreen}"
 OUT="${TAILSCREEN_E2E_DIR:-$(mktemp -d -t tailscreen-mac-link)}"
-SUSTAIN="${TAILSCREEN_E2E_SUSTAIN:-45}"
+# Six 5 s windows: with fewer, one bad window is enough to fail a call.
+SUSTAIN="${TAILSCREEN_E2E_SUSTAIN:-30}"
+# Helpers are built here; share it between runs to build them once.
+TOOLS="${TAILSCREEN_E2E_TOOLS:-$OUT}"
 LOSS="${TAILSCREEN_E2E_LOSS:-0}"
 DELAY="${TAILSCREEN_E2E_DELAY:-0}"
 EXPECT="${TAILSCREEN_E2E_EXPECT:-PASS}"
 IMPAIRED=""
-mkdir -p "$OUT"
+if [ "${TAILSCREEN_E2E_TONE:-0}" = 1 ]; then
+    export TAILSCREEN_VOICE_TEST_TONE=1 TAILSCREEN_AUTOSTART_MIC=1
+fi
+mkdir -p "$OUT" "$TOOLS"
 REPORT="$OUT/report.txt"
 : > "$REPORT"
 PIDS=()
@@ -69,8 +77,8 @@ wait_for() {
 [ -x "$BIN" ] || { echo "no debug build at $BIN; run make build" >&2; exit 2; }
 command -v gstdbuf >/dev/null || { echo "gstdbuf missing: brew install coreutils" >&2; exit 2; }
 
-(cd "$ROOT/web/viewer" && go build -o "$OUT/localderp" ./cmd/localderp)
-"$OUT/localderp" -host 127.0.0.1 > "$OUT/relay.log" 2>&1 &
+[ -x "$TOOLS/localderp" ] || (cd "$ROOT/web/viewer" && go build -o "$TOOLS/localderp" ./cmd/localderp)
+"$TOOLS/localderp" -host 127.0.0.1 > "$OUT/relay.log" 2>&1 &
 RELAY=$!
 PIDS+=("$RELAY")
 wait_for 15 "$OUT/relay.log" 'LOCALDERP derpmap=' "$RELAY" || fail "relay"
@@ -78,11 +86,14 @@ MAP="$(sed -nE 's/.*LOCALDERP derpmap=([^ ]+).*/\1/p' "$OUT/relay.log")"
 report "PASS relay"
 
 # Built before the call: compiling during it would load the machine under test.
-swift build --package-path "$ROOT/Packages/TailscreenKit" --product tailscreen-diagnostics-merge
-GRADER="$(swift build --package-path "$ROOT/Packages/TailscreenKit" --show-bin-path)/tailscreen-diagnostics-merge"
+GRADER="$TOOLS/grader"
+if [ ! -x "$GRADER" ]; then
+    swift build --package-path "$ROOT/Packages/TailscreenKit" --product tailscreen-diagnostics-merge
+    cp "$(swift build --package-path "$ROOT/Packages/TailscreenKit" --show-bin-path)/tailscreen-diagnostics-merge" "$GRADER"
+fi
 
 # A static screen starves the encoder, so keep something moving on it.
-cat > "$OUT/motion.swift" <<'SWIFT'
+[ -x "$TOOLS/motion" ] || cat > "$TOOLS/motion.swift" <<'SWIFT'
 import AppKit
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
@@ -99,8 +110,8 @@ Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
 }
 app.run()
 SWIFT
-swiftc -swift-version 5 "$OUT/motion.swift" -o "$OUT/motion"
-"$OUT/motion" > "$OUT/motion.log" 2>&1 &
+[ -x "$TOOLS/motion" ] || swiftc -swift-version 5 "$TOOLS/motion.swift" -o "$TOOLS/motion"
+"$TOOLS/motion" > "$OUT/motion.log" 2>&1 &
 PIDS+=("$!")
 
 # The relay goes in as an NSArgumentDomain default, so no setting is written.
@@ -167,6 +178,14 @@ if [ "$LOSS" != 0 ]; then
         | .fields | (.nacks_sent // 0) + (.fec_recovered // 0)] | add // 0')"
     [ "$REPAIRS" -gt 0 ] || fail "impair network: the call lost no packets, so it took another path"
     report "PASS call was lossy: $REPAIRS repairs"
+fi
+
+if [ "${TAILSCREEN_E2E_TONE:-0}" = 1 ]; then
+    for side in sharer viewer; do
+        jq -se '[.[] | select(.event == "audio.summary" and .fields.voice_streams > 0)] | length >= 3' \
+            "$OUT/diagnostics/$side"/*.jsonl > /dev/null || fail "tone: the $side heard no voice"
+    done
+    report "PASS both sides heard the tone"
 fi
 
 BUNDLES=("$OUT"/diagnostics/*/*.jsonl)

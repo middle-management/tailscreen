@@ -1707,6 +1707,7 @@ class AppState: ObservableObject {
                 } catch {
                     presentError(.voiceInitFailed(error))
                 }
+                Task { @MainActor [weak self] in await self?.autostartMicIfRequested() }
 
                 // Non-nil once the link-only path has minted, so the paths
                 // below unwind exactly what this attempt created.
@@ -2170,6 +2171,16 @@ class AppState: ObservableObject {
         micCapture?.setOutputDevice(deviceID)
     }
 
+    /// `TAILSCREEN_AUTOSTART_MIC=1`: unmute as each session comes up, for a
+    /// scripted run. Debug only — a release build must never unmute by itself.
+    private func autostartMicIfRequested() async {
+        #if DEBUG
+        guard ProcessInfo.processInfo.environment["TAILSCREEN_AUTOSTART_MIC"] == "1", !isMicOn
+        else { return }
+        await toggleMic()
+        #endif
+    }
+
     func toggleMic() async {
         guard let voice = voiceChannel, let cap = micCapture else {
             // "Not yet" is not a failure. The voice channel is built when a
@@ -2569,6 +2580,7 @@ class AppState: ObservableObject {
                     } catch {
                         self.presentError(.voiceViewerInitFailed(error))
                     }
+                    Task { @MainActor [weak self] in await self?.autostartMicIfRequested() }
                 }
             }
 

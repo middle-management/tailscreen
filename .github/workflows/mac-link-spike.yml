@@ -10,7 +10,8 @@ on:
       - '.github/workflows/mac-link-spike.yml'
       - 'scripts/e2e-mac-link.sh'
       - 'scripts/net-impair.sh'
-      - 'Apps/macOS/Sources/**'
+      - 'Apps/macOS/**'
+      - 'Packages/TailscreenKit/Sources/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -24,12 +25,28 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
+      TAILSCREEN_E2E_TOOLS: ${{ github.workspace }}/.e2e-tools
       PKG_CONFIG_PATH: ${{ github.workspace }}/Packages/TailscaleKit:/opt/homebrew/lib/pkgconfig
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           submodules: recursive
+      - name: Date files by content, so the build cache applies
+        run: |
+          ./scripts/stable-mtimes.sh
+          # SwiftPM does not notice a new libtailscale.a, so the submodule is part of the key.
+          { swift --version; git rev-parse HEAD:Packages/TailscaleKit/upstream/libtailscale; } 2>&1 \
+            | shasum | cut -c1-12 | sed 's/^/TOOLS_ID=/' >> "$GITHUB_ENV"
+      - name: Restore the build
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Apps/macOS/.build
+            Packages/TailscreenKit/.build
+          key: mac-link-${{ runner.arch }}-${{ env.TOOLS_ID }}-${{ hashFiles('Apps/macOS/**/*.swift', 'Packages/**/*.swift', 'Apps/macOS/Package.resolved') }}
+          restore-keys: mac-link-${{ runner.arch }}-${{ env.TOOLS_ID }}-
       - name: Bootstrap libtailscale
         uses: ./.github/actions/bootstrap
         with:
@@ -40,21 +57,34 @@ jobs:
         with:
           go-version-file: web/viewer/go.mod
           cache: false
-      - name: Install libopus and coreutils
-        run: brew install opus coreutils
-      - name: Download the relay's modules
-        working-directory: web/viewer
+      - name: Install libopus, coreutils and the relay's modules
         run: |
+          brew install opus coreutils &
+          brew=$!
+          cd web/viewer
           for attempt in 1 2 3; do
-            go mod download && exit 0
+            go mod download && { wait "$brew"; exit; }
             sleep $((attempt * 10))
           done
           exit 1
       - name: Build the app
         id: build
-        run: make build
-      - name: Clean network
+        run: make tailscale && cd Apps/macOS && swift build --build-tests
+      # Here, not in a post step: those are skipped when a call fails.
+      - name: Save the build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Apps/macOS/.build
+            Packages/TailscreenKit/.build
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Voice playback, with the main thread busy
+        run: cd Apps/macOS && swift test --skip-build --filter 'VoicePlaybackTests|VoiceChannelTests'
+      - name: Clean network, both sides talking
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
+          TAILSCREEN_E2E_TONE: '1'
           TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/clean
         run: ./scripts/e2e-mac-link.sh
       - name: Lossy network, must still be good

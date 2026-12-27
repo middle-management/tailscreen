@@ -186,7 +186,7 @@ COUNT = 2000
 rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 rx.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 rx.bind(("127.0.0.1", 0))
-rx.settimeout(3)
+rx.settimeout(1.5)
 delays = []
 def receive():
     try:
@@ -198,9 +198,10 @@ def receive():
 receiver = threading.Thread(target=receive)
 receiver.start()
 tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-for _ in range(COUNT):
+for sent in range(COUNT):
     tx.sendto(struct.pack("d", time.monotonic()), rx.getsockname())
-    time.sleep(0.001)
+    if sent % 4 == 3:  # a 1 ms sleep takes about 4 on macOS
+        time.sleep(0.001)
 receiver.join()
 delays.sort()
 delay = delays[len(delays) // 2] * 1000 if delays else 0
