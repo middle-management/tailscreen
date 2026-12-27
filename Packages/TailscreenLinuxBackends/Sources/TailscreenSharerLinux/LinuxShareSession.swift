@@ -160,6 +160,9 @@ public final class LinuxShareSession {
     /// Fired on every (token, busy, link-only) movement, on the main actor.
     public var onLinkSharingChanged: ((String?, Bool, Bool) -> Void)?
     private let link = SharerLinkSession()
+    /// Where the link's node finds its relays; nil is Tailscale's own. Set
+    /// before sharing.
+    public var relayMapURL: String?
 
     /// The share-by-token toggle. `on` brings the guest node up and attaches
     /// its listener to the running server; `off` drops every guest and kills
@@ -173,7 +176,8 @@ public final class LinuxShareSession {
             guard let self else { return }
             if on {
                 do {
-                    self.linkToken = try await self.link.enable(on: server)
+                    self.linkToken = try await self.link.enable(
+                        on: server, relayMapURL: self.relayMapURL)
                 } catch {
                     FileHandle.standardError.write(
                         Data("warning: share link failed to start (\(error))\n".utf8))
@@ -492,7 +496,8 @@ public final class LinuxShareSession {
                     self.linkBusy = true
                     self.publishLink()
                     minted = try await self.link.startLinkOnly(
-                        on: server, filterData: selectionData, quality: quality)
+                        on: server, filterData: selectionData, quality: quality,
+                        relayMapURL: self.relayMapURL)
                 }
                 // The actor is released across that await, so a stop (or a
                 // second `beginShare`) can have landed meanwhile.

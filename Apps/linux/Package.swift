@@ -1,6 +1,10 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// Builds the hooks `scripts/e2e-calls.sh` drives. Off in every shipped build:
+// they answer the guest approval gate by themselves.
+let e2eHooks = Context.environment["TAILSCREEN_E2E_HOOKS"] == "1"
+
 // Package name is build-graph identity, not the executable name (`tailscreen`).
 //
 // Separate package from Packages/TailscreenLinuxBackends so GTK4 +
@@ -125,7 +129,8 @@ let package = Package(
                 .product(name: "TailscreenTransport", package: "TailscreenKit"),
                 .product(name: "TailscreenHubUI", package: "TailscreenHubUI"),
                 .product(name: "TailscreenL10n", package: "TailscreenL10n"),
-            ],
+            ] + (e2eHooks ? [.product(name: "TailscreenE2E", package: "TailscreenKit")] : []),
+            swiftSettings: e2eHooks ? [.define("TAILSCREEN_E2E")] : [],
             linkerSettings: [
                 // Belt-and-braces: libtailscale.pc already anchors -L to
                 // ${pcfiledir} via pkg-config; this only matters if built

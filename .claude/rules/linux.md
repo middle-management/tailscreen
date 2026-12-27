@@ -37,3 +37,5 @@ paths:
 ## Local E2E
 
 `scripts/e2e-linux-sharer.sh` (local-only) — Linux sharer → Linux viewer, see `.claude/rules/testing.md`. GTK viewer plan: `plans/linux-viewer-gtk-plan.md`.
+
+**Main-actor work runs through `serveMainQueuePromptly()`** (a glib source on libdispatch's main-queue eventfd, installed in `main.swift`). Without it swift-cross-ui looks for that work about every 50 ms, and the viewer's receive loop, which lives there, takes in packets and asks for lost ones in bursts that far apart. Anything awaiting per packet still belongs off the main actor.

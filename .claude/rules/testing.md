@@ -94,6 +94,12 @@ The harness greps the merged log for `E2E_MARKER firstFrame width=… height=…
 
 **Mac app → Mac app by share link** (`scripts/e2e-mac-link.sh`): two debug instances, `localderp`, no tailnet, headscale or sign-in. Reports each stage (relay, capture + link, admission, first frame, sustained), then exports both instances' diagnostics and grades the call, so it also fails on a call that connects and is bad. Each failure names the layer. `TAILSCREEN_E2E_TONE=1` has both sides send a 440 Hz tone, so sound is graded too. `TAILSCREEN_E2E_LOSS`/`_DELAY` put the call on a bad network via `net-impair.sh` (needs passwordless sudo) and check both that the impairment is as asked and that this call suffered it; `TAILSCREEN_E2E_EXPECT=FAIL` requires a bad grade, which checks the verdict itself. `mac-calls.yml` runs it nightly on a hosted Mac; see `.claude/rules/ci.md`.
 
+**The same for Linux and Windows** (`scripts/e2e-calls.sh`; all four networks: `e2e-all-calls.sh`). Differences:
+- Needs an app built with `TAILSCREEN_E2E_HOOKS=1`, which links `TailscreenE2E` and compiles each app's `ScriptedCallDriver.swift`. Without it none of that is in the binary. Rebuild after changing the variable.
+- The script and the apps talk through files in `TAILSCREEN_E2E_CONTROL_DIR` (`token`, `first-frame`, `end`, `ended`), since a Windows GUI app has no output or signals.
+- A bad network is `localderp -loss -delay` with `TS_DEBUG_ALWAYS_USE_DERP=1`: no root, same on both systems, but it is the relayed path, not the direct one.
+- On Linux each side needs its own D-Bus session: on a shared one the second app hands over to the first and exits. An app opening an ALSA `pipewire` device with no session manager running hangs at launch.
+
 **Linux sharer → Linux viewer** (`scripts/e2e-linux-sharer.sh`, local-only): local headscale + Xvfb with real content, `tailscreen-sharer-linux` (X11 `CaptureEncoding`) + `tailscreen-viewer-probe` (counting sink instead of a window); asserts admission, decoded frames at display geometry, and non-uniform pixels (real capture, not a flat rectangle). Also pins that with no injector supplied, advertised `serverCaps` omits `.remoteControl`.
 
 ## Env-var test affordances

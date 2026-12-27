@@ -524,7 +524,8 @@ public final class WindowsShareSession: @unchecked Sendable {
                     $0.linkBusy = true
                 }
                 let token = try await link.startLinkOnly(
-                    on: newServer, filterData: selectionData, quality: quality)
+                    on: newServer, filterData: selectionData, quality: quality,
+                    relayMapURL: relayMapURL)
                 // Only once still current — a token on screen for a stopped
                 // share admits people to nothing.
                 guard isCurrentShare(generation) else {
@@ -691,6 +692,9 @@ public final class WindowsShareSession: @unchecked Sendable {
     /// The portable link half — guest node lifecycle, attach/detach, the
     /// deny→tunnel-evict mapping — shared verbatim with the GTK engine.
     private let link = SharerLinkSession()
+    /// Where the link's node finds its relays; nil is Tailscale's own. Set
+    /// before sharing.
+    public var relayMapURL: String?
 
     /// The card's Share via Link toggle. `on` brings the guest node up and
     /// attaches its listener to the running server; `off` drops every guest
@@ -706,7 +710,7 @@ public final class WindowsShareSession: @unchecked Sendable {
             var token: String?
             if on {
                 do {
-                    token = try await link.enable(on: server)
+                    token = try await link.enable(on: server, relayMapURL: relayMapURL)
                 } catch {
                     FileHandle.standardError.write(
                         Data("warning: share link failed to start (\(error))\n".utf8))

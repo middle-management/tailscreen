@@ -44,7 +44,10 @@ func main() {
 	derpPort := flag.Int("derp-port", 0, "TLS+WebSocket DERP port (0 = ephemeral)")
 	mapPort := flag.Int("map-port", 0, "plain-HTTP /derpmap port (0 = ephemeral)")
 	stunPort := flag.Int("stun-port", 0, "UDP STUN port (0 = ephemeral)")
+	loss := flag.Float64("loss", 0, "percent of relayed packets to lose, each way")
+	delay := flag.Duration("delay", 0, "how late relayed packets arrive, each way")
 	flag.Parse()
+	bad := impairment{lossPercent: *loss, delay: *delay}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -61,7 +64,7 @@ func main() {
 		log.Fatalf("self-signed cert: %v", err)
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/derp", derpserver.AddWebSocketSupport(derp, derpserver.Handler(derp)))
+	mux.Handle("/derp", bad.wrap(derpserver.AddWebSocketSupport(derp, derpserver.Handler(derp))))
 	derpSrv := &http.Server{
 		Handler: mux,
 		// HTTP/1.1 only: the DERP protocol and the WebSocket upgrade both

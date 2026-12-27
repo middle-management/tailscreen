@@ -703,9 +703,9 @@ public final class TsnetTransport {
         }
 
         // Ordered, non-blocking outbound queue: `onControlToSend` (a sync
-        // closure the session calls on the receive thread) yields here, and a
+        // closure the session calls on the receive thread) pushes here, and a
         // single consumer task drains it through the actor's `send` in order.
-        let (outbound, outboundContinuation) = AsyncStream<Data>.makeStream()
+        let outbound = OutboundQueue()
         // Wrap the caller's sink so the first decoded frame (and any later
         // resolution change) is announced — the "am I actually receiving
         // video?" signal.
@@ -722,7 +722,7 @@ public final class TsnetTransport {
             decoder: decoder,
             videoSink: loggingSink,
             audioSink: audioSink,
-            onControlToSend: { data in outboundContinuation.yield(data) }
+            onControlToSend: { data in outbound.push(data) }
         )
         // The one recorder the host installed, if any. Unconditional, and
         // NOT nested inside the decode-recovery opt-in below — whether a
@@ -747,31 +747,30 @@ public final class TsnetTransport {
         let sendLogger = logger
         let streamMode = wiring.streamMode
         let streamChannel = backChannel
-        let senderTask = Task {
-            var loggedSendError = false
-            for await datagram in outbound {
-                // Stream mode: the whole outbound datagram plane (HELLO,
-                // KEEPALIVE, PLI, RRs, voice RTP) rides the back-channel as
-                // `.mediaDatagram` frames (TS-STM-002). One serial consumer,
-                // so the channel's ordering contract holds.
-                if streamMode, let streamChannel {
-                    await streamChannel.sendMediaDatagram(datagram)
-                    continue
+        let sendFailure = Guarded(false)
+        let senderTask = outbound.startSending { datagram in
+            // Stream mode: the whole outbound datagram plane (HELLO,
+            // KEEPALIVE, PLI, RRs, voice RTP) rides the back-channel as
+            // `.mediaDatagram` frames (TS-STM-002). One serial consumer,
+            // so the channel's ordering contract holds.
+            if streamMode, let streamChannel {
+                await streamChannel.sendMediaDatagram(datagram)
+                return
+            }
+            do {
+                try await listener.send(datagram, to: dest)
+            } catch {
+                // Surface the first failure rather than silently dropping
+                // every outbound packet.
+                let isFirst = sendFailure.withLock { failed in
+                    defer { failed = true }
+                    return !failed
                 }
-                do {
-                    try await listener.send(datagram, to: dest)
-                } catch {
-                    // Surface the first failure rather than silently dropping
-                    // every outbound packet.
-                    if !loggedSendError {
-                        sendLogger.log("⚠ UDP send to \(dest) failed: \(error)")
-                        loggedSendError = true
-                    }
-                }
+                if isFirst { sendLogger.log("⚠ UDP send to \(dest) failed: \(error)") }
             }
         }
         defer {
-            outboundContinuation.finish()
+            outbound.close()
             senderTask.cancel()
         }
 
@@ -854,7 +853,7 @@ public final class TsnetTransport {
             do {
                 let uplink = try VoiceUplink(
                     microphone: microphone, encoder: OpusVoiceEncoder(),
-                    send: { outboundContinuation.yield($0) })
+                    send: { outbound.push($0) })
                 // Muted until the host says otherwise, matching the macOS
                 // viewer: joining a share must never put you on the air.
                 uplink.isMuted = true

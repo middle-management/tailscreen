@@ -1,0 +1,94 @@
+name: Linux and Windows calls (nightly)
+
+# Two real app instances call each other on one machine, on a clean, a lossy, a
+# slow and a hopeless network, and each call is graded from its diagnostics.
+# The Mac's is mac-calls.yml.
+on:
+  schedule:
+    - cron: '11 4 * * *'
+  workflow_dispatch:
+  # Only when the test itself changes: a schedule runs what is on `main`.
+  pull_request:
+    paths:
+      - '.github/workflows/calls.yml'
+      - 'scripts/e2e-calls.sh'
+      - 'scripts/e2e-all-calls.sh'
+      - 'scripts/e2e-motion-*'
+      - 'web/viewer/cmd/localderp/**'
+      - 'Packages/TailscreenKit/Sources/TailscreenE2E/**'
+      - 'Apps/*/Sources/tailscreen/ScriptedCallDriver.swift'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux-calls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Noble, not the app's own jammy: its PipeWire is the first with the ALSA
+    # plugin as a package of its own.
+    container: swift:6.3-noble
+    env:
+      TAILSCREEN_E2E_HOOKS: '1'
+      TAILSCREEN_E2E_TOOLS: ${{ github.workspace }}/.e2e-tools
+      TAILSCREEN_E2E_DIR: ${{ github.workspace }}/.e2e-calls
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Use the runner-local apt mirror
+        uses: ./.github/actions/apt-mirror
+      - name: Install the app's libraries, a screen and a sound card
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            libgtk-4-dev gir1.2-gtk-4.0 libgirepository1.0-dev libepoxy-dev libgl1-mesa-dri \
+            libxtst-dev libopus-dev libavcodec-dev libavutil-dev libasound2-dev \
+            libxcb1-dev libxcb-shm0-dev libdbus-1-dev libpipewire-0.3-dev \
+            pkg-config make gcc libc6-dev ca-certificates \
+            xvfb xcompmgr libx11-dev imagemagick dbus jq \
+            pipewire pipewire-bin pipewire-alsa wireplumber
+      - name: Build libtailscale
+        uses: ./.github/actions/bootstrap
+        with:
+          go: setup-go
+          libtailscale: host
+      # Bootstrap skips Go on a cache hit, and the relay needs it.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: web/viewer/go.mod
+          cache: false
+      - name: Test the relay's bad networks
+        run: cd web/viewer && go test ./cmd/localderp
+      - name: Build the app
+        run: |
+          PKG_CONFIG_PATH="$PWD/Packages/TailscaleKit" \
+            swift build --package-path Apps/linux --product tailscreen
+      - name: Call on four networks
+        run: ./scripts/e2e-all-calls.sh
+      - name: Upload logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-calls
+          include-hidden-files: true
+          path: |
+            .e2e-calls/*/*.log
+            .e2e-calls/*/*.png
+            .e2e-calls/*/*.txt
+            .e2e-calls/*/diagnostics/**
+          if-no-files-found: warn
+          retention-days: 7
+
+  windows-calls:
+    uses: ./.github/workflows/app-windows.yml
+    with:
+      arch: x64
+      run_calls: true
+      # Built with hooks that approve guests by themselves: never hand it out.
+      upload_dist: false
+    secrets: inherit
