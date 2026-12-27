@@ -155,9 +155,16 @@ top -l "$((SUSTAIN / 5))" -s 5 -n 12 -o cpu -stats pid,command,cpu,th > "$OUT/lo
 PIDS+=("$!")
 sleep "$SUSTAIN"
 shot "viewing-end"
-# Where each app is, for a picture or sound that has stopped.
-sample "$VIEWER" 1 -file "$OUT/viewer-stacks.txt" > /dev/null 2>&1 || true
-sample "$SHARER" 1 -file "$OUT/sharer-stacks.txt" > /dev/null 2>&1 || true
+# Where each app is, for a picture that has stopped. Only then: `sample` pauses
+# the app for long enough that a healthy call throws sound away and fails.
+presented() { grep -ac 'presented frame' "$OUT/viewer.log" || true; }
+BEFORE="$(presented)"
+sleep 3 # the viewer logs every 60th frame, about one a second
+if [ "$(presented)" = "$BEFORE" ]; then
+    report "NOTE the picture has stopped; saved both apps' stacks"
+    sample "$VIEWER" 1 -file "$OUT/viewer-stacks.txt" > /dev/null 2>&1 || true
+    sample "$SHARER" 1 -file "$OUT/sharer-stacks.txt" > /dev/null 2>&1 || true
+fi
 kill -0 "$SHARER" 2>/dev/null || fail "sustained: sharer exited"
 kill -0 "$VIEWER" 2>/dev/null || fail "sustained: viewer exited"
 if grep -aE 'Receive\(VS\): (denied|sharer stopped|idle)|Client disconnected' "$OUT/viewer.log"; then
