@@ -26,7 +26,10 @@ func driveScriptedCall() {
             if gUIState.sessionPhase == .viewing {
                 markOnce("first-frame", "\(gUIState.videoWidth)x\(gUIState.videoHeight)")
             }
-            for guest in gSharer.pendingViewers { gSharer.approve(guest.id) }
+            for guest in gSharer.pendingViewers {
+                gSharer.approve(guest.id)
+                markOnce("joined", "")
+            }
             if call.speaks {
                 if gSharer.micAvailable, !gSharer.micOn { gSharer.toggleMic() }
                 if gUIState.micAvailable, !gUIState.micOn { gVoice.toggle() }

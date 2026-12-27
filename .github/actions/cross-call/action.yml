@@ -1,0 +1,102 @@
+name: Call another job
+description: >-
+  One side of a call between two jobs of this run, over the real internet
+  (scripts/e2e-calls.sh with TAILSCREEN_E2E_SIDE). The jobs trade the share link
+  and the viewer's diagnostics as artifacts; the sharing side grades the call.
+  Needs TAILSCREEN_BIN, and `actions: read` to see the other job's artifacts.
+inputs:
+  call:
+    description: A name for the call, the same in both jobs.
+    required: true
+  side:
+    description: sharer or viewer
+    required: true
+  peer:
+    description: How the other job's name starts.
+    required: true
+runs:
+  using: composite
+  steps:
+    # In the background, because the link has to leave while the share is up.
+    - name: Share a screen
+      if: inputs.side == 'sharer'
+      shell: bash
+      env:
+        CALL: ${{ inputs.call }}
+        TAILSCREEN_E2E_SIDE: sharer
+        TAILSCREEN_E2E_TONE: '1'
+      run: |
+        export TAILSCREEN_E2E_DIR="$PWD/.e2e-cross/$CALL"
+        mkdir -p "$TAILSCREEN_E2E_DIR/link"
+        (
+          rc=0
+          ./scripts/e2e-calls.sh || rc=$?
+          echo "$rc" > "$TAILSCREEN_E2E_DIR/exit"
+        ) > "$TAILSCREEN_E2E_DIR/script.log" 2>&1 < /dev/null &
+        until [ -e "$TAILSCREEN_E2E_DIR/sharer/token" ] || [ -e "$TAILSCREEN_E2E_DIR/exit" ]; do sleep 1; done
+        # Sent even when there is none, so that the other side need not wait.
+        cat "$TAILSCREEN_E2E_DIR/sharer/token" > "$TAILSCREEN_E2E_DIR/link/token" || true
+    # Anyone can read it: the repository is public. It opens the screen of a
+    # test machine for a minute, then the share is gone.
+    - name: Send the link
+      if: inputs.side == 'sharer'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.call }}-link-${{ github.run_attempt }}
+        include-hidden-files: true
+        path: .e2e-cross/${{ inputs.call }}/link
+        if-no-files-found: error
+        retention-days: 1
+    - name: Watch the other machine
+      if: inputs.side == 'viewer'
+      shell: bash
+      env:
+        CALL: ${{ inputs.call }}
+        PEER: ${{ inputs.peer }}
+        GH_TOKEN: ${{ github.token }}
+        TAILSCREEN_E2E_SIDE: viewer
+        TAILSCREEN_E2E_TONE: '1'
+      run: |
+        mkdir -p ".e2e-cross/$CALL"
+        ./scripts/e2e-wait-artifact.sh "$CALL-link-$GITHUB_RUN_ATTEMPT" ".e2e-cross/$CALL/sharer" "$PEER"
+        TAILSCREEN_E2E_DIR="$PWD/.e2e-cross/$CALL" ./scripts/e2e-calls.sh
+    - name: Send what the viewer recorded
+      if: ${{ !cancelled() && inputs.side == 'viewer' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.call }}-viewer-${{ github.run_attempt }}
+        include-hidden-files: true
+        path: |
+          .e2e-cross/${{ inputs.call }}/*.txt
+          .e2e-cross/${{ inputs.call }}/*.log
+          .e2e-cross/${{ inputs.call }}/*.png
+          .e2e-cross/${{ inputs.call }}/diagnostics/**
+          .e2e-cross/${{ inputs.call }}/home-*/Tailscreen/logs/**
+        retention-days: 7
+    - name: Grade the call
+      if: inputs.side == 'sharer'
+      shell: bash
+      env:
+        CALL: ${{ inputs.call }}
+        PEER: ${{ inputs.peer }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        out=".e2e-cross/$CALL"
+        ./scripts/e2e-wait-artifact.sh "$CALL-viewer-$GITHUB_RUN_ATTEMPT" "$out/peer" "$PEER"
+        until [ -e "$out/exit" ]; do sleep 1; done
+        cat "$out/script.log"
+        { echo "### $CALL"; echo '```'; cat "$out/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        [ "$(cat "$out/exit")" = 0 ]
+    - name: Upload the sharer's logs
+      if: ${{ !cancelled() && inputs.side == 'sharer' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.call }}-sharer-${{ github.run_attempt }}
+        include-hidden-files: true
+        path: |
+          .e2e-cross/${{ inputs.call }}/*.txt
+          .e2e-cross/${{ inputs.call }}/*.log
+          .e2e-cross/${{ inputs.call }}/*.png
+          .e2e-cross/${{ inputs.call }}/diagnostics/**
+          .e2e-cross/${{ inputs.call }}/home-*/Tailscreen/logs/**
+        retention-days: 7
