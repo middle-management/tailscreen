@@ -1,17 +1,18 @@
-name: Mac Link Spike
+name: Mac calls (nightly)
 
-# TEMPORARY: answers whether a hosted macOS runner can run two real app
-# instances against each other (screen capture + the guest tunnel over a
-# loopback relay). Becomes a nightly job if it can; deleted if it can't.
+# Two real app instances call each other on one hosted Mac, on a clean, a
+# lossy, a slow and a hopeless network, and each call is graded from its
+# diagnostics. Nightly rather than per pull request: hosted Macs are scarce.
 on:
-  push:
-    branches: [ claude/elegant-faraday-pa8d4y ]
+  schedule:
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+  # Only when the test itself changes: a schedule runs what is on `main`.
+  pull_request:
     paths:
-      - '.github/workflows/mac-link-spike.yml'
+      - '.github/workflows/mac-calls.yml'
       - 'scripts/e2e-mac-link.sh'
       - 'scripts/net-impair.sh'
-      - 'Apps/macOS/**'
-      - 'Packages/TailscreenKit/Sources/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -21,7 +22,7 @@ permissions:
   contents: read
 
 jobs:
-  mac-link-spike:
+  mac-calls:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -140,7 +141,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: mac-link-spike
+          name: mac-calls
           path: |
             ${{ runner.temp }}/mac-link/*/*.log
             ${{ runner.temp }}/mac-link/*/*.png
