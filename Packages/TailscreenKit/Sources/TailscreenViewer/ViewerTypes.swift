@@ -100,3 +100,11 @@ public protocol VideoSink: AnyObject {
 public protocol AudioSink: AnyObject {
     func play(_ pcm: [Float])
 }
+
+/// The sound card itself, whose `play(_:)` blocks. `ThreadedAudioSink` wraps it
+/// and is the only caller, from one thread.
+public protocol AudioDevice: AudioSink {
+    /// Nothing is left to play, so the next buffer comes after a silence.
+    /// Asked of the device: a clock would drift away from it over a long call.
+    var hasRunDry: Bool { get }
+}

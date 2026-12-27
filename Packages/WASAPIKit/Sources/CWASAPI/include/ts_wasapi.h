@@ -4,7 +4,7 @@
 // IAudioRenderClient, four interfaces and a mix-format negotiation before a
 // single sample plays. Swift can call COM, but only through the vtable by hand,
 // and doing that across a language boundary buys nothing — so the boilerplate
-// lives here and Swift sees six functions, the same division ALSAKit and
+// lives here and Swift sees a few functions, the same division ALSAKit and
 // X11CaptureKit use for libasound and libxcb.
 //
 // Capture is the same four-interface climb with `IAudioCaptureClient` in place
@@ -73,6 +73,12 @@ int32_t ts_wasapi_open(ts_wasapi **out, uint32_t *sample_rate, uint32_t *channel
 /// - interleaved: `frames * channels` floats in [-1, 1].
 /// - Returns TS_WASAPI_OK, one of the TS_WASAPI_ERR_* codes, or an HRESULT.
 int32_t ts_wasapi_write(ts_wasapi *handle, const float *interleaved, uint32_t frames);
+
+/// Frames written that the engine has not taken yet. Same thread rule as
+/// `ts_wasapi_write`.
+///
+/// - Returns TS_WASAPI_OK, one of the TS_WASAPI_ERR_* codes, or an HRESULT.
+int32_t ts_wasapi_queued(ts_wasapi *handle, uint32_t *frames);
 
 /// Stop and release the session. Safe on NULL; safe to call twice.
 void ts_wasapi_close(ts_wasapi *handle);

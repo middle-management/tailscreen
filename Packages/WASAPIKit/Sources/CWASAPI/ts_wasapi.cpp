@@ -318,6 +318,19 @@ extern "C" int32_t ts_wasapi_write(ts_wasapi *handle, const float *interleaved, 
     return TS_WASAPI_OK;
 }
 
+extern "C" int32_t ts_wasapi_queued(ts_wasapi *handle, uint32_t *frames) {
+    if (handle == nullptr || frames == nullptr) {
+        return TS_WASAPI_ERR_ARGUMENT;
+    }
+    UINT32 padding = 0;
+    HRESULT hr = handle->client->GetCurrentPadding(&padding);
+    if (FAILED(hr)) {
+        return static_cast<int32_t>(hr);
+    }
+    *frames = padding;
+    return TS_WASAPI_OK;
+}
+
 extern "C" void ts_wasapi_close(ts_wasapi *handle) {
     if (handle == nullptr) {
         return;

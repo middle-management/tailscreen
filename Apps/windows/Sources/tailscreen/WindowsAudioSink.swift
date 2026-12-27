@@ -1,11 +1,11 @@
 import Foundation
 import WASAPIKit
 
+import protocol TailscreenViewer.AudioDevice
 import struct TailscreenViewer.AudioOutputFormat
-import protocol TailscreenViewer.AudioSink
 import class TailscreenViewer.MonoPCMConverter
 
-/// `AudioSink` backed by WASAPI shared-mode rendering.
+/// `AudioDevice` backed by WASAPI shared-mode rendering.
 ///
 /// Mirrors `ALSAAudioSink` on Linux — a device failure is logged and dropped,
 /// never propagated, so audio can't take the video path down with it.
@@ -17,7 +17,7 @@ import class TailscreenViewer.MonoPCMConverter
 ///
 /// Not thread-safe, and doesn't need to be: `ThreadedAudioSink` calls `play`
 /// from one thread only.
-final class WASAPIAudioSink: AudioSink {
+final class WASAPIAudioSink: AudioDevice {
     private enum State {
         case unopened
         case open(WASAPI.Player, MonoPCMConverter)
@@ -29,6 +29,14 @@ final class WASAPIAudioSink: AudioSink {
     }
 
     private var state: State = .unopened
+
+    var hasRunDry: Bool {
+        switch state {
+        case .unopened: return true
+        case .open(let player, _): return player.isEmpty
+        case .failed: return false
+        }
+    }
 
     func play(_ pcm: [Float]) {
         guard !pcm.isEmpty else { return }

@@ -1,6 +1,7 @@
+import Dispatch
 import Foundation
 
-/// Wraps any `AudioSink` and runs its (blocking) `play(_:)` on a dedicated
+/// Wraps an `AudioDevice` and runs its (blocking) `play(_:)` on a dedicated
 /// thread, so the caller never blocks.
 ///
 /// `ViewerSession.handleAudio` calls `audioSink.play(pcm)` **inline** on the
@@ -15,8 +16,10 @@ import Foundation
 /// a WASAPI `IAudioRenderClient`) needs no lock of its own. The bounded queue
 /// drops the OLDEST buffer under sustained backpressure — audio is
 /// best-effort, and dropping oldest keeps playback near the live edge.
+///
+/// After a silence it holds sound back until `PlayoutReserve` is in hand.
 public final class ThreadedAudioSink: AudioSink, @unchecked Sendable {
-    private let wrapped: AudioSink
+    private let wrapped: AudioDevice
     private let maxQueued: Int
     private let cond = NSCondition()
     private var queue: [[Float]] = []
@@ -29,7 +32,7 @@ public final class ThreadedAudioSink: AudioSink, @unchecked Sendable {
     ///   - maxQueuedBuffers: backpressure cap. At one 20 ms Opus frame per
     ///     buffer, the default 16 is ~320 ms — generous slack for jitter while
     ///     bounding both memory and worst-case latency.
-    public init(wrapping sink: AudioSink, maxQueuedBuffers: Int = 16) {
+    public init(wrapping sink: AudioDevice, maxQueuedBuffers: Int = 16) {
         self.wrapped = sink
         self.maxQueued = max(1, maxQueuedBuffers)
         let t = Thread { [weak self] in self?.drainLoop() }
@@ -63,16 +66,36 @@ public final class ThreadedAudioSink: AudioSink, @unchecked Sendable {
     }
 
     private func drainLoop() {
-        while true {
-            cond.lock()
-            while queue.isEmpty && !stopped { cond.wait() }
-            if stopped && queue.isEmpty {
+        var reserve = PlayoutReserve()
+        var wasEmpty = true
+        cond.lock()
+        defer { cond.unlock() }
+        while !stopped {
+            if queue.isEmpty {
+                wasEmpty = true
+                cond.wait()
+                continue
+            }
+            if wasEmpty {
+                wasEmpty = false
                 cond.unlock()
-                return
+                let isDry = wrapped.hasRunDry
+                cond.lock()
+                reserve.resume(
+                    deviceHasRunDry: isDry, nowNs: DispatchTime.now().uptimeNanoseconds)
+                continue
+            }
+            if let holdNs = reserve.holdNs(
+                queuedSamples: queue.reduce(0) { $0 + $1.count },
+                nowNs: DispatchTime.now().uptimeNanoseconds)
+            {
+                _ = cond.wait(until: Date(timeIntervalSinceNow: Double(holdNs) / 1e9))
+                continue
             }
             let buffer = queue.removeFirst()
             cond.unlock()
             wrapped.play(buffer)  // blocking device write — off the caller's thread
+            cond.lock()
         }
     }
 }

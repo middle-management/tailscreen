@@ -31,6 +31,7 @@ public enum ALSA {
     public final class PCMPlayer {
         private let pcm: OpaquePointer
         private let channels: UInt32
+        private let bufferFrames: Int
 
         /// Open a playback stream.
         ///
@@ -66,12 +67,28 @@ public enum ALSA {
                 throw Error(paramResult)
             }
 
+            var bufferSize: snd_pcm_uframes_t = 0
+            var periodSize: snd_pcm_uframes_t = 0
+            let sizeResult = snd_pcm_get_params(handle, &bufferSize, &periodSize)
+            guard sizeResult == 0 else {
+                snd_pcm_close(handle)
+                throw Error(sizeResult)
+            }
+
             self.pcm = handle
             self.channels = channels
+            self.bufferFrames = Int(bufferSize)
         }
 
         deinit {
             snd_pcm_close(pcm)
+        }
+
+        /// Everything written has been played, or nothing was written yet.
+        /// A negative count is an underrun, or a lost device.
+        public var isEmpty: Bool {
+            let free = Int(snd_pcm_avail(pcm))
+            return free < 0 || free >= bufferFrames
         }
 
         /// Write one buffer of interleaved Float32 samples, blocking until ALSA
