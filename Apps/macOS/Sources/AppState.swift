@@ -4707,10 +4707,10 @@ class AppState: ObservableObject {
     private func handlePendingViewersChanged(_ pending: [PendingViewerInfo]) {
         pendingViewers = pending
         #if DEBUG
-            // Guest approval is mandatory, so this must never reach a release build.
-            if ProcessInfo.processInfo.environment["TAILSCREEN_APPROVE_GUESTS"] == "1" {
-                for guest in pending where guest.isGuest { approvePendingViewer(guest.id) }
-            }
+        // Guest approval is mandatory, so this must never reach a release build.
+        if ProcessInfo.processInfo.environment["TAILSCREEN_APPROVE_GUESTS"] == "1" {
+            for guest in pending where guest.isGuest { approvePendingViewer(guest.id) }
+        }
         #endif
         // Pending guests already hold a live tunnel, so fingerprints are
         // resolvable now.
