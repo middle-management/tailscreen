@@ -69,10 +69,14 @@ jobs:
           exit 1
       - name: Build the app
         id: build
-        run: make tailscale && cd Apps/macOS && swift build --build-tests
+        run: make build
+      # Its own step, so a test that does not compile cannot cost the calls.
+      - name: Build the tests
+        id: tests
+        run: cd Apps/macOS && swift build --build-tests
       # Here, not in a post step: those are skipped when a call fails.
       - name: Save the build
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: |

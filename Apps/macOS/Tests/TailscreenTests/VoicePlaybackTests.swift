@@ -47,7 +47,7 @@ final class VoicePlaybackTests: XCTestCase {
     private func sendTone() {
         let start = sentFrames * Self.frame
         playback.enqueue(
-            (0..<Self.frame).map { Float(0.3 * sin(2 * .pi * 440 * Double(start + $0) / 48_000)) })
+            (0..<Self.frame).map { Float(0.3 * sin(2 * Double.pi * 440 * Double(start + $0) / 48_000)) })
         sentFrames += 1
         playback.flushForTesting()
     }
@@ -77,7 +77,7 @@ final class VoicePlaybackTests: XCTestCase {
         let start = try XCTUnwrap(output.firstIndex { abs($0) > 0.05 }, "silent", line: line)
         let tone = output[start...].dropFirst(Self.frame).map(Double.init)
         XCTAssertGreaterThan(tone.count, 20 * Self.frame, line: line)
-        let k = 2 * cos(2 * .pi * 440 / 48_000)
+        let k: Double = 2 * cos(2 * Double.pi * 440 / 48_000)
         let breaks = tone.indices.dropFirst().dropLast().filter {
             abs(tone[$0 + 1] - k * tone[$0] + tone[$0 - 1]) > 0.005
         }
