@@ -92,7 +92,7 @@ make test-e2e-harness   # two real Tailscreen processes, asserted by log marker
 
 The harness greps the merged log for `E2E_MARKER firstFrame width=… height=…` from `AppState`'s viewer-side `onVideoSizeChanged`.
 
-**Mac app → Mac app by share link** (`scripts/e2e-mac-link.sh`): two debug instances, `localderp`, no tailnet, headscale or sign-in. Reports each stage (relay, capture + link, admission, first frame, sustained), then exports both instances' diagnostics and grades the call, so it also fails on a call that connects and is bad. Each failure names the layer. Experimental: `.github/workflows/mac-link-spike.yml` runs it to find out whether a hosted macOS runner can carry it.
+**Mac app → Mac app by share link** (`scripts/e2e-mac-link.sh`): two debug instances, `localderp`, no tailnet, headscale or sign-in. Reports each stage (relay, capture + link, admission, first frame, sustained), then exports both instances' diagnostics and grades the call, so it also fails on a call that connects and is bad. Each failure names the layer. `TAILSCREEN_E2E_LOSS`/`_DELAY` put the call on a bad network via `net-impair.sh` (needs passwordless sudo) and check both that the impairment is as asked and that this call suffered it; `TAILSCREEN_E2E_EXPECT=FAIL` requires a bad grade, which checks the verdict itself. Experimental: `.github/workflows/mac-link-spike.yml` runs it to find out whether a hosted macOS runner can carry it.
 
 **Linux sharer → Linux viewer** (`scripts/e2e-linux-sharer.sh`, local-only): local headscale + Xvfb with real content, `tailscreen-sharer-linux` (X11 `CaptureEncoding`) + `tailscreen-viewer-probe` (counting sink instead of a window); asserts admission, decoded frames at display geometry, and non-uniform pixels (real capture, not a flat rectangle). Also pins that with no injector supplied, advertised `serverCaps` omits `.remoteControl`.
 
@@ -142,6 +142,7 @@ sudo ./scripts/net-impair.sh up --loss 3 --delay 80   # 3% loss, 80 ms each way
 ./test-local.sh 2                                      # share + view, watch it cope
 sudo ./scripts/net-impair.sh down                      # always tear down
 sudo ./scripts/net-impair.sh status                    # inspect active pipes/anchor
+./scripts/net-impair.sh probe                          # measured loopback loss % and one-way delay
 ```
 
 Knobs: `--loss PCT`, `--delay MS`, `--bw RATE` (e.g. `5Mbit/s`), `--reorder PCT` (+`--reorder-delay MS`), `--iface IFACE` (default `lo0`). Leaves headscale control (8080/tcp) and STUN (3478/udp) alone.

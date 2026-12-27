@@ -9,6 +9,7 @@ on:
     paths:
       - '.github/workflows/mac-link-spike.yml'
       - 'scripts/e2e-mac-link.sh'
+      - 'scripts/net-impair.sh'
       - 'Apps/macOS/Sources/**'
 
 concurrency:
@@ -42,17 +43,38 @@ jobs:
       - name: Install libopus and coreutils
         run: brew install opus coreutils
       - name: Build the app
+        id: build
         run: make build
-      - name: Run two instances against each other
+      - name: Clean network
         env:
-          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/clean
+        run: ./scripts/e2e-mac-link.sh
+      - name: Lossy network, must still be good
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/lossy
+          TAILSCREEN_E2E_LOSS: '3'
+          TAILSCREEN_E2E_DELAY: '40'
+        run: ./scripts/e2e-mac-link.sh
+      - name: Hopeless network, must be graded bad
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/hopeless
+          TAILSCREEN_E2E_LOSS: '5'
+          TAILSCREEN_E2E_DELAY: '300'
+          TAILSCREEN_E2E_EXPECT: FAIL
         run: ./scripts/e2e-mac-link.sh
       - name: Write the summary
         if: always()
         run: |
           {
             sw_vers
-            cat "$RUNNER_TEMP/mac-link/report.txt" || echo "no report"
+            for network in clean lossy hopeless; do
+              echo "### $network"
+              echo '```'
+              cat "$RUNNER_TEMP/mac-link/$network/report.txt" || echo "no report"
+              echo '```'
+            done
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload logs and screenshots
         if: always()
@@ -60,9 +82,9 @@ jobs:
         with:
           name: mac-link-spike
           path: |
-            ${{ runner.temp }}/mac-link/*.log
-            ${{ runner.temp }}/mac-link/*.png
-            ${{ runner.temp }}/mac-link/*.txt
-            ${{ runner.temp }}/mac-link/diagnostics/**
+            ${{ runner.temp }}/mac-link/*/*.log
+            ${{ runner.temp }}/mac-link/*/*.png
+            ${{ runner.temp }}/mac-link/*/*.txt
+            ${{ runner.temp }}/mac-link/*/diagnostics/**
           if-no-files-found: warn
           retention-days: 7

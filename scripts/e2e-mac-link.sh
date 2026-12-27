@@ -6,6 +6,11 @@
 # Ends by grading both instances' diagnostics (`make call-verdict`), so a call
 # that connects and is bad fails too.
 #
+# TAILSCREEN_E2E_LOSS (percent) and TAILSCREEN_E2E_DELAY (ms, one way) put the
+# call on a bad network, which needs passwordless sudo.
+# TAILSCREEN_E2E_EXPECT=FAIL inverts the grade, for a network no call survives:
+# it proves the verdict notices.
+#
 # Needs a debug build (guest auto-approval is compiled out of release),
 # `gstdbuf` (brew install coreutils), Go, and Screen Recording permission.
 set -euo pipefail
@@ -15,6 +20,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="${TAILSCREEN_BIN:-$ROOT/Apps/macOS/.build/debug/Tailscreen}"
 OUT="${TAILSCREEN_E2E_DIR:-$(mktemp -d -t tailscreen-mac-link)}"
 SUSTAIN="${TAILSCREEN_E2E_SUSTAIN:-45}"
+LOSS="${TAILSCREEN_E2E_LOSS:-0}"
+DELAY="${TAILSCREEN_E2E_DELAY:-0}"
+EXPECT="${TAILSCREEN_E2E_EXPECT:-PASS}"
+IMPAIRED=""
 mkdir -p "$OUT"
 REPORT="$OUT/report.txt"
 : > "$REPORT"
@@ -26,6 +35,7 @@ shot() { screencapture -x "$OUT/$1.png" || true; }
 cleanup() {
     local rc=$?
     trap - EXIT
+    if [ -n "$IMPAIRED" ]; then sudo -n "$ROOT/scripts/net-impair.sh" down || true; fi
     for pid in ${PIDS[@]+"${PIDS[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
     sleep 4 # the capture helper needs ~3 s to stop its SCStream cleanly
     for pid in ${PIDS[@]+"${PIDS[@]}"}; do kill -KILL -- "-$pid" 2>/dev/null || true; done
@@ -106,6 +116,18 @@ TOKEN="$(sed -nE 's/.*E2E_MARKER shareLink token=([^ ]+).*/\1/p' "$OUT/sharer.lo
 report "PASS capture + link"
 shot "sharing"
 
+# Before the viewer joins, so the handshake suffers too.
+if [ "$LOSS" != 0 ] || [ "$DELAY" != 0 ]; then
+    IMPAIRED=1
+    sudo -n "$ROOT/scripts/net-impair.sh" up --loss "$LOSS" --delay "$DELAY" || fail "impair network"
+    MEASURED="$("$ROOT/scripts/net-impair.sh" probe)"
+    # Half to one-and-a-half times: catches rules that do nothing or apply twice.
+    echo "$MEASURED" | tr '=' ' ' | awk -v l="$LOSS" -v d="$DELAY" \
+        '{ exit !($2 >= l * 0.5 && $2 <= l * 1.5 && $4 >= d * 0.9 && $4 <= d * 1.5 + 5) }' \
+        || fail "impair network: asked loss=$LOSS delay=$DELAY, measured $MEASURED"
+    report "PASS impair network: $MEASURED"
+fi
+
 TAILSCREEN_INSTANCE=e2e-viewer TAILSCREEN_AUTOJOIN_LINK="$TOKEN" TAILSCREEN_DEBUG_FEC=1 \
     TAILSCREEN_DIAGNOSTICS=1 TAILSCREEN_DIAGNOSTICS_EXPORT_DIR="$OUT/diagnostics/viewer" \
     gstdbuf -oL -eL "$BIN" -linkShareRelayURL "$MAP" > "$OUT/viewer.log" 2>&1 &
@@ -138,9 +160,22 @@ for side in sharer viewer; do
 done
 report "PASS diagnostics exported"
 
+# The probe shows loopback is lossy, not that this call was on it.
+if [ "$LOSS" != 0 ]; then
+    REPAIRS="$(cat "$OUT"/diagnostics/viewer/*.jsonl | jq -s '[.[]
+        | select(.event == "transport.summary" and .role == "viewer")
+        | .fields | (.nacks_sent // 0) + (.fec_recovered // 0)] | add // 0')"
+    [ "$REPAIRS" -gt 0 ] || fail "impair network: the call lost no packets, so it took another path"
+    report "PASS call was lossy: $REPAIRS repairs"
+fi
+
 BUNDLES=("$OUT"/diagnostics/*/*.jsonl)
 "$GRADER" "${BUNDLES[@]}" > "$OUT/timeline.txt" || true
 rc=0
 "$GRADER" --verdict "${BUNDLES[@]}" > "$OUT/verdict.txt" || rc=$?
 report "$(cat "$OUT/verdict.txt")"
-[ "$rc" -eq 0 ] || fail "call verdict (exit $rc)"
+case "$EXPECT:$rc" in
+    PASS:0) ;;
+    FAIL:3) report "PASS the verdict caught the bad network" ;;
+    *) fail "call verdict: expected $EXPECT, got exit $rc" ;;
+esac
