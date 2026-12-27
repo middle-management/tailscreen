@@ -83,8 +83,8 @@ jobs:
             Apps/macOS/.build
             Packages/TailscreenKit/.build
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      - name: Voice playback, with the main thread busy
-        run: cd Apps/macOS && swift test --skip-build --filter 'VoicePlaybackTests|VoiceChannelTests'
+      - name: Voice playback and video decoding
+        run: cd Apps/macOS && swift test --skip-build --filter 'VoicePlaybackTests|VoiceChannelTests|RecoveringVideoDecoderTests|VideoCodecTests|ViewerSessionAdapterTests'
       - name: Clean network, both sides talking
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:

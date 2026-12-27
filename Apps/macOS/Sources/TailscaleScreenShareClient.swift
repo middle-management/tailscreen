@@ -40,7 +40,7 @@ final class TailscaleScreenShareClient: @unchecked Sendable {
     /// stats overlay; affordances are still gated by the sharer's caps.
     private(set) var isGuestSession = false
     private let renderer: MetalViewerRenderer
-    private var decoder: VideoDecoder?
+    private var decoder: RecoveringVideoDecoder?
 
     /// The viewer's **sole** receive path: the mac client is a socket + mac
     /// adapters (`VTVideoDecoderAdapter`/`MetalSinkAdapter`) + mac-only side
@@ -498,7 +498,7 @@ final class TailscaleScreenShareClient: @unchecked Sendable {
         self.serverAddr = addr
         logger.log("Bound local UDP, dialing \(addr)")
 
-        let decoder = VideoDecoder()
+        let decoder = RecoveringVideoDecoder()
         self.decoder = decoder
         buildViewerSession(decoder: decoder, addr: addr)
 
@@ -568,7 +568,7 @@ final class TailscaleScreenShareClient: @unchecked Sendable {
         self.serverAddr = addr
         logger.log("Guest tunnel up, dialing \(addr)")
 
-        let decoder = VideoDecoder()
+        let decoder = RecoveringVideoDecoder()
         self.decoder = decoder
         buildViewerSession(decoder: decoder, addr: addr)
 
@@ -675,7 +675,7 @@ final class TailscaleScreenShareClient: @unchecked Sendable {
 
     // MARK: - ViewerSession receive path
 
-    private func buildViewerSession(decoder: VideoDecoder, addr: String) {
+    private func buildViewerSession(decoder: RecoveringVideoDecoder, addr: String) {
         let adapter = VTVideoDecoderAdapter(decoder: decoder, callbackQueue: viewerFrameQueue)
         // Ride the adapter's pass-through hooks (bypassing ViewerSession,
         // which never inspects a decoded frame) so codec fallback and the

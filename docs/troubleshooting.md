@@ -121,7 +121,9 @@ The Stats button turning into "Connection degraded — click for stats"
 means video decoding has failed repeatedly and the automatic recovery
 ladder is already several rungs in: request a keyframe → recreate the
 decoder session → show this badge → and finally a **"Video has
-stalled"** banner if several seconds pass with no successful decode.
+stalled"** banner if several seconds pass with no successful decode. On a
+Mac, a decoder that stops answering altogether is replaced after about two
+seconds, so a picture that freezes that way should come back by itself.
 
 The badge is informational — recovery keeps running behind it, and one
 good keyframe clears it. If it persists, click it: the stats overlay's
