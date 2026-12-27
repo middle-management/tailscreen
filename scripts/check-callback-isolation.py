@@ -31,7 +31,7 @@ code that is actor-isolated. Three call shapes:
 What this accepts
 -----------------
   * a named handler bound as an explicitly `@Sendable` local, then passed by
-    name — `SharerNoticeCenter.ensureAuthorization`, `MicCapture.scheduleSamples`
+    name — `SharerNoticeCenter.ensureAuthorization`, `VoicePlayback.schedule`
   * a call inside a `nonisolated` function — `MicCapture.installTap`
   * a call in a type that is not actor-isolated — `ScreenCapture`, which is
     `@unchecked Sendable` and nonisolated, so its closures inherit nothing

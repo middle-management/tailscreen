@@ -23,8 +23,8 @@ import os
 /// dispatch onto it; state only mutates there.
 ///
 /// `@unchecked Sendable`: stored mutable state is touched only from `queue`.
-/// `statsLock`/`jitterTargetDepth` are lock-published for `MicCapture`'s
-/// MainActor reads/writes. `onMixedPCM` is the exception — set once before
+/// `statsLock`/`jitterTargetDepth` are lock-published for `VoicePlayback`,
+/// which runs on a queue of its own. `onMixedPCM` is the exception — set once before
 /// any `receive(_:)`.
 final class VoiceChannel: @unchecked Sendable {
     let localSSRC: UInt32
@@ -208,8 +208,8 @@ final class VoiceChannel: @unchecked Sendable {
 
     // MARK: - Cross-thread published values
 
-    /// Read by `MicCapture.scheduleSamples` on the MainActor; refreshed on
-    /// `queue` — hence the lock.
+    /// Read by `VoicePlayback` on its own queue; refreshed on `queue` — hence
+    /// the lock.
     var currentJitterTargetDepth: Int {
         jitterTargetDepth.withLock { $0 }
     }
@@ -235,12 +235,12 @@ final class VoiceChannel: @unchecked Sendable {
         sharingSystemAudio.withLock { $0 = sharing }
     }
 
-    /// Called from the MainActor (`MicCapture`).
+    /// Called from `VoicePlayback`'s queue.
     func noteOverrunDrop() {
         statsLock.withLock { $0.overrunDrops += 1 }
     }
 
-    /// Called from the MainActor (`MicCapture`).
+    /// Called from `VoicePlayback`'s queue.
     func noteUnderrun() {
         statsLock.withLock { $0.underruns += 1 }
     }
@@ -834,14 +834,10 @@ private final class TapBuffer: @unchecked Sendable {
 final class MicCapture {
     private let channel: VoiceChannel
     private let engine = AVAudioEngine()
-    private var playerNodes: [AVAudioPlayerNode] = []
+    private let voicePlayer: VoicePlayback
     /// Load-bearing: two concurrent 50Hz PCM streams serialized into one
     /// node would time-multiplex instead of mixing.
-    private var systemAudioPlayer: AVAudioPlayerNode?
-    /// AVAudioPlayerNode exposes no queue depth; reset by
-    /// `resetPlaybackQueues` at every point the node's queue is known empty.
-    private var voiceQueue = PlaybackQueueAccounting()
-    private var systemAudioQueue = PlaybackQueueAccounting()
+    private let systemAudioPlayer: VoicePlayback
     private let mixer: AVAudioMixerNode
     private let outputFormat: AVAudioFormat
     private var tapBuffer: TapBuffer?
@@ -886,60 +882,41 @@ final class MicCapture {
     /// Apply a new output device. Restarts the playback engine if it
     /// was running so the new device takes effect. The players' queues
     /// do not survive the restart, so their bookkeeping is reset with
-    /// them; the jitter-buffer kick in `scheduleSamples` primes and
+    /// them; `VoicePlayback` primes and
     /// restarts playback on the next arrivals.
     func setOutputDevice(_ deviceID: AudioDeviceID?) {
         outputDeviceID = deviceID
         guard isPlaying else { return }
-        resetPlaybackQueues(reason: "output device change")
+        suspendPlayers(reason: "output device change")
         engine.stop()
         applyOutputDevice()
         do {
             try engine.start()
+            resumePlayers()
         } catch {
             logger.log("MicCapture: failed to restart engine after output device change: \(error)")
         }
     }
 
-    /// Empty both player queues and their bookkeeping. Called at every
-    /// point where the queues are *known* to be empty: before we stop the
-    /// engine ourselves (enabling voice processing, an output-device
-    /// change, teardown) and after the engine stopped itself for a
-    /// configuration change.
-    ///
-    /// This is what keeps the pending counts self-healing. A count only
-    /// ever comes down from a scheduleBuffer completion, and an engine
-    /// stop or I/O-unit swap can discard the queued buffers without
-    /// invoking one; a count left pinned at the cap makes every later
-    /// arrival an overrun drop — inbound voice silent for the rest of the
-    /// session, `overruns=` climbing in the stats line. That is the shape
-    /// 0.10.0-rc.14 had: each machine went deaf the moment its own mic
-    /// came on, because `enableCapture`'s VPIO restart went through the
-    /// engine and the players with no reset (the only one ran once, in
-    /// `startPlayback`).
-    ///
-    /// Order matters: the accounting is reset (opening a new generation)
-    /// *before* the nodes are stopped, because `AVAudioPlayerNode.stop()`
-    /// invokes the completion of every buffer it discards — synchronously,
-    /// on AVFAudio's queue — and those completions must land as orphans of
-    /// the old generation, not as decrements of the fresh count.
-    private func resetPlaybackQueues(reason: String) {
-        let healed = voiceQueue.reset() + systemAudioQueue.reset()
-        for node in playerNodes { node.stop() }
-        systemAudioPlayer?.stop()
+    /// Empty and hold both players. Call wherever the engine is about to stop
+    /// or has stopped itself; `resumePlayers` once it runs again.
+    private func suspendPlayers(reason: String) {
+        let healed = voicePlayer.suspend() + systemAudioPlayer.suspend()
         if healed > 0 {
             logger.log("MicCapture: playback queues reset (\(reason)); \(healed) queued buffer(s) discarded.")
         }
     }
 
+    private func resumePlayers() {
+        voicePlayer.resume()
+        systemAudioPlayer.resume()
+    }
+
     /// Done at `startPlayback` and again after voice processing/config
     /// changes, since those aren't relied on to preserve the graph.
     private func connectPlayers() {
-        for player in playerNodes {
-            engine.connect(player, to: mixer, format: outputFormat)
-        }
-        if let sysPlayer = systemAudioPlayer {
-            engine.connect(sysPlayer, to: mixer, format: outputFormat)
+        for player in [voicePlayer, systemAudioPlayer] {
+            engine.connect(player.node, to: mixer, format: outputFormat)
         }
     }
 
@@ -982,15 +959,29 @@ final class MicCapture {
         }
         self.outputFormat = fmt
 
-        channel.onMixedPCM = { [weak self] samples in
-            Task { @MainActor [weak self] in self?.scheduleSamples(samples) }
+        // Weak: the channel holds the players through its callbacks.
+        let jitterTarget: @Sendable () -> Int = { [weak channel] in
+            channel?.currentJitterTargetDepth ?? VoiceChannel.initialJitterTargetDepth
         }
+        let onOverrun: @Sendable () -> Void = { [weak channel] in channel?.noteOverrunDrop() }
+        let voicePlayer = VoicePlayback(
+            label: "MicCapture.voicePlayback", format: fmt, targetDepth: jitterTarget,
+            onOverrun: onOverrun, onUnderrun: { [weak channel] in channel?.noteUnderrun() })
+        // Fixed target and no underrun count: the voice player already drives
+        // the jitter estimate.
+        let systemAudioPlayer = VoicePlayback(
+            label: "MicCapture.systemAudioPlayback", format: fmt,
+            targetDepth: { VoiceChannel.initialJitterTargetDepth },
+            onOverrun: onOverrun, onUnderrun: {})
+        self.voicePlayer = voicePlayer
+        self.systemAudioPlayer = systemAudioPlayer
 
-        // Its own player node so it mixes with, rather than time-multiplexes
-        // against, voice.
-        channel.onSystemAudioPCM = { [weak self] samples in
-            Task { @MainActor [weak self] in self?.scheduleSystemAudioSamples(samples) }
-        }
+        // `@Sendable`, or they inherit MainActor isolation and trap when the
+        // channel's queue calls them.
+        let playVoice: @Sendable ([Float]) -> Void = { voicePlayer.enqueue($0) }
+        let playSystemAudio: @Sendable ([Float]) -> Void = { systemAudioPlayer.enqueue($0) }
+        channel.onMixedPCM = playVoice
+        channel.onSystemAudioPCM = playSystemAudio
 
         // A reconfigure tears down node connections, so an installed input
         // tap stops firing ("exactly one packet, then silence").
@@ -1007,23 +998,14 @@ final class MicCapture {
     /// works without prompting for microphone permission.
     func startPlayback() throws {
         guard !isPlaying else { return }
-        // Orphans any scheduleBuffer completion still in flight from a
-        // previous session, or a stale completion could drive the count negative.
-        voiceQueue.reset()
-        systemAudioQueue.reset()
-        let player = AVAudioPlayerNode()
-        engine.attach(player)
-        playerNodes.append(player)
-        // Dedicated system-audio node, summed by mainMixerNode.
-        let sysPlayer = AVAudioPlayerNode()
-        engine.attach(sysPlayer)
-        systemAudioPlayer = sysPlayer
+        engine.attach(voicePlayer.node)
+        engine.attach(systemAudioPlayer.node)
         connectPlayers()
         applyOutputDevice()
         try engine.start()
-        // Don't call player.play() yet — scheduleSamples kicks off playback
-        // once the jitter target depth is queued, so it doesn't underrun on
-        // the first arrival hiccup.
+        // Resumed, not played: playback starts once the jitter target depth is
+        // queued, so it doesn't underrun on the first arrival hiccup.
+        resumePlayers()
         isPlaying = true
         logger.log("MicCapture: playback engine started (output-only, no mic, awaiting jitter buffer).")
     }
@@ -1052,7 +1034,7 @@ final class MicCapture {
         // empties the players' queues; bookkeeping resets with them, and
         // playback re-primes via the jitter-buffer kick once the engine is back.
         if isPlaying {
-            resetPlaybackQueues(reason: "enabling voice processing")
+            suspendPlayers(reason: "enabling voice processing")
             engine.stop()
         }
         do {
@@ -1100,6 +1082,7 @@ final class MicCapture {
         applyInputDevice()
         applyOutputDevice()
         try engine.start()
+        if isPlaying { resumePlayers() }
         logger.log("MicCapture: capture started (engineRunning=\(engine.isRunning)).")
 
         isCapturing = true
@@ -1137,12 +1120,10 @@ final class MicCapture {
             channel.noteCapturing(false)
         }
         if isPlaying {
-            resetPlaybackQueues(reason: "stop")
+            suspendPlayers(reason: "stop")
             engine.stop()
-            for node in playerNodes { engine.detach(node) }
-            if let sysPlayer = systemAudioPlayer { engine.detach(sysPlayer) }
-            systemAudioPlayer = nil
-            playerNodes.removeAll()
+            engine.detach(voicePlayer.node)
+            engine.detach(systemAudioPlayer.node)
             isPlaying = false
         }
     }
@@ -1158,7 +1139,7 @@ final class MicCapture {
     private func handleConfigurationChange() {
         guard isPlaying || isCapturing else { return }
         if isPlaying {
-            resetPlaybackQueues(reason: "configuration change")
+            suspendPlayers(reason: "configuration change")
         }
         if isCapturing {
             engine.inputNode.removeTap(onBus: 0)
@@ -1178,6 +1159,7 @@ final class MicCapture {
                 return
             }
         }
+        if isPlaying { resumePlayers() }
         logger.log(
             "MicCapture: engine reconfigured after configuration change "
                 + "(playing=\(isPlaying) capturing=\(isCapturing) running=\(engine.isRunning)).")
@@ -1241,100 +1223,6 @@ final class MicCapture {
         ) { avBuffer, _ in
             buffer.process(avBuffer)
         }
-    }
-
-    /// Every arrival of decoded voice PCM lands here on the MainActor.
-    /// The decisions — drop at the cap, prime then kick, underrun verdict
-    /// — are `PlaybackQueueAccounting`'s; this method owns the AVFAudio
-    /// calls around them.
-    ///
-    /// The cap: the sender's timer drifts a hair faster than the receiver's
-    /// audio clock, so without one the queue grows unbounded (audible
-    /// latency after muting). Dropping at `targetDepth + playbackSlackBuffers`
-    /// eats one ~20ms frame at most and bounds end-to-end latency.
-    private func scheduleSamples(_ samples: [Float]) {
-        guard isPlaying, let player = playerNodes.first else { return }
-        // Counts as an underrun only if audio resumes shortly after
-        // (starve-then-resume); a drain followed by silence was a benign
-        // stop (mute/end of stream).
-        if voiceQueue.takeStarveVerdict(nowNs: DispatchTime.now().uptimeNanoseconds) {
-            channel.noteUnderrun()
-        }
-        let targetDepth = channel.currentJitterTargetDepth
-        guard let buffer = Self.makeBuffer(samples, format: outputFormat) else { return }
-        let verdict = voiceQueue.schedule(
-            targetDepth: targetDepth,
-            slack: VoiceChannel.playbackSlackBuffers,
-            playerIsPlaying: player.isPlaying
-        )
-        guard case .schedule(let kickPlayback) = verdict else {
-            channel.noteOverrunDrop()
-            return
-        }
-        let generation = voiceQueue.generation
-        // AVFAudio runs this on its own queue, sometimes synchronously from
-        // `stop()`'s command destructor. `@Sendable` avoids the inferred
-        // MainActor isolation that would trap under Swift 6's executor
-        // check — same fix as `installTap`.
-        let onBufferConsumed: @Sendable () -> Void = { [weak self] in
-            // Captured generation lets accounting orphan a completion for a
-            // buffer a reset already discarded.
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.voiceQueue.consumed(
-                    generation: generation,
-                    playerIsPlaying: self.playerNodes.first?.isPlaying == true,
-                    nowNs: DispatchTime.now().uptimeNanoseconds
-                )
-            }
-        }
-        player.scheduleBuffer(buffer, completionHandler: onBufferConsumed)
-        if kickPlayback { player.play() }
-    }
-
-    /// A twin of `scheduleSamples` but simpler: fixed jitter target, no
-    /// underrun bookkeeping (voice players already drive the jitter estimate).
-    private func scheduleSystemAudioSamples(_ samples: [Float]) {
-        guard isPlaying, let player = systemAudioPlayer else { return }
-        guard let buffer = Self.makeBuffer(samples, format: outputFormat) else { return }
-        let verdict = systemAudioQueue.schedule(
-            targetDepth: VoiceChannel.initialJitterTargetDepth,
-            slack: VoiceChannel.playbackSlackBuffers,
-            playerIsPlaying: player.isPlaying
-        )
-        guard case .schedule(let kickPlayback) = verdict else {
-            channel.noteOverrunDrop()
-            return
-        }
-        let generation = systemAudioQueue.generation
-        let onBufferConsumed: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.systemAudioQueue.consumed(
-                    generation: generation,
-                    playerIsPlaying: self.systemAudioPlayer?.isPlaying == true,
-                    nowNs: DispatchTime.now().uptimeNanoseconds
-                )
-            }
-        }
-        player.scheduleBuffer(buffer, completionHandler: onBufferConsumed)
-        if kickPlayback { player.play() }
-    }
-
-    /// One decoded block as a player-node buffer in the codec format.
-    private static func makeBuffer(_ samples: [Float], format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        guard
-            let buffer = AVAudioPCMBuffer(
-                pcmFormat: format,
-                frameCapacity: AVAudioFrameCount(samples.count)
-            ),
-            let dst = buffer.floatChannelData?[0]
-        else { return nil }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        for (i, sample) in samples.enumerated() {
-            dst[i] = sample
-        }
-        return buffer
     }
 
     // `nonisolated` is load-bearing: TCC fires the callback off-main, and an
