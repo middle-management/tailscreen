@@ -150,8 +150,14 @@ wait_for 60 "$OUT/viewer.log" 'E2E_MARKER firstFrame' "$VIEWER" || fail "first d
 report "PASS first decoded frame: $(grep -aoE 'firstFrame width=.*' "$OUT/viewer.log" | head -1)"
 shot "viewing-start"
 
+# How busy the machine is, to tell an overloaded runner from a broken app.
+top -l "$((SUSTAIN / 5))" -s 5 -n 12 -o cpu -stats pid,command,cpu,th > "$OUT/load.txt" 2>&1 &
+PIDS+=("$!")
 sleep "$SUSTAIN"
 shot "viewing-end"
+# Where each app is, for a picture or sound that has stopped.
+sample "$VIEWER" 1 -file "$OUT/viewer-stacks.txt" > /dev/null 2>&1 || true
+sample "$SHARER" 1 -file "$OUT/sharer-stacks.txt" > /dev/null 2>&1 || true
 kill -0 "$SHARER" 2>/dev/null || fail "sustained: sharer exited"
 kill -0 "$VIEWER" 2>/dev/null || fail "sustained: viewer exited"
 if grep -aE 'Receive\(VS\): (denied|sharer stopped|idle)|Client disconnected' "$OUT/viewer.log"; then

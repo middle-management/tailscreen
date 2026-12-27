@@ -1144,10 +1144,12 @@ final class MicCapture {
                 + "(playing=\(isPlaying) capturing=\(isCapturing) running=\(engine.isRunning)).")
     }
 
-    /// Lives outside `@MainActor` so the timer queue can mutate `phase`
+    /// Lives outside `@MainActor` so the timer queue can mutate it
     /// without hopping; sound since only that queue touches it.
     private final class TestToneState: @unchecked Sendable {
         var phase: Float = 0
+        var framesSent: UInt64 = 0
+        let startNs = DispatchTime.now().uptimeNanoseconds
     }
 
     private func startTestTone() {
@@ -1157,13 +1159,20 @@ final class MicCapture {
     }
 
     nonisolated private static func makeTestToneTimer(channel: VoiceChannel) -> DispatchSourceTimer {
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "MicCapture.testTone"))
+        let timer = DispatchSource.makeTimerSource(
+            flags: .strict, queue: DispatchQueue(label: "MicCapture.testTone", qos: .userInteractive))
         let intervalNs = UInt64(
             Double(VoiceChannel.samplesPerFrame) / 48_000.0 * 1_000_000_000)
         timer.schedule(deadline: .now(), repeating: .nanoseconds(Int(intervalNs)))
         let state = TestToneState()
         let handler: @Sendable () -> Void = {
-            fillTestTone(state: state, channel: channel)
+            // A late timer skips ticks, but a microphone never loses time: it
+            // hands over everything it heard. Send every frame now due.
+            let due = (DispatchTime.now().uptimeNanoseconds - state.startNs) / intervalNs + 1
+            while state.framesSent < due {
+                fillTestTone(state: state, channel: channel)
+                state.framesSent += 1
+            }
         }
         timer.setEventHandler(handler: handler)
         timer.resume()
