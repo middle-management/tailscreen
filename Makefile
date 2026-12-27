@@ -1,4 +1,4 @@
-.PHONY: help build run clean release install tailscale test test-protocol test-differential test-conformance fuzz-conformance libtailscreen libtailscreen-check test-tsan test-l10n merge-diagnostics lint lint-isolation sil sil-isolation-report lint-baseline lint-tools format format-check print-format-paths-all print-swiftlint-version print-swift-format-version e2e-up e2e-down test-e2e test-e2e-local test-e2e-harness web-viewer web-viewer-bundle test-web-spike icon icon-windows
+.PHONY: help build run clean release install tailscale test test-protocol test-differential test-conformance fuzz-conformance libtailscreen libtailscreen-check test-tsan test-l10n merge-diagnostics call-verdict lint lint-isolation sil sil-isolation-report lint-baseline lint-tools format format-check print-format-paths-all print-swiftlint-version print-swift-format-version e2e-up e2e-down test-e2e test-e2e-local test-e2e-harness web-viewer web-viewer-bundle test-web-spike icon icon-windows
 
 # Default target: print a one-line summary of every target. Targets are
 # self-documented via the `## description` suffix on each rule.
@@ -91,6 +91,17 @@ merge-diagnostics: ## Merge diagnostics bundles into one timeline (FILES="a.json
 	}
 	@swift run --package-path Packages/TailscreenKit \
 		tailscreen-diagnostics-merge $(FILES)
+
+# Same tool, graded: PASS / FAIL / INCONCLUSIVE with reasons, and non-zero
+# unless it passed. Call the binary directly to tell FAIL (3) from
+# INCONCLUSIVE (4); make flattens both to 2.
+call-verdict: ## Grade a call from its diagnostics bundles (FILES="a.jsonl b.jsonl")
+	@test -n "$(FILES)" || { \
+		echo 'usage: make call-verdict FILES="sharer.jsonl viewer.jsonl"' >&2; \
+		exit 2; \
+	}
+	@swift run --package-path Packages/TailscreenKit \
+		tailscreen-diagnostics-merge --verdict $(FILES)
 
 # The Swift↔Go differential suite (Packages/TailscreenDifferential): the
 # shipping Swift pipeline and the public Go SDK — linked in as

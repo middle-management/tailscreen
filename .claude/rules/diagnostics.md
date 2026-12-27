@@ -30,6 +30,7 @@ feature; the recorder makes it possible.
 | `DiagnosticsBundle.swift` | The JSONL file format, header, tolerant parse |
 | `DiagnosticEvent+Codable.swift` | On-disk shape of one event line |
 | `DiagnosticsMerge.swift` | Interleaving two sides + clock-skew correction |
+| `DiagnosticsVerdict.swift` | Grading one call PASS / FAIL / INCONCLUSIVE, with reasons |
 | `DiagnosticsExport.swift` | Filenames, the write, the rendered timeline |
 | `AudioDeviceDiagnostics.swift` | Which audio devices existed / were selected, and when that changed |
 | `DiagnosticsPreference.swift` / `ReleaseChannel.swift` | On-by-default-in-RC rule |
@@ -123,6 +124,16 @@ in `clockNotes`, never silently applied. Things it must get right:
 - **Anchor replay at the handshake, not `startedAt`** — the offset already accounts for any clock step before the handshake; anchoring earlier reintroduces the discontinuity. `startedAt` is the fallback only when no handshake completed.
 
 Pairing derives from **events, not header roles** — one process can be sharer and viewer at once, so the header's role is a default, not a fact.
+
+## The verdict
+
+`DiagnosticsVerdict` (`make call-verdict`, or the merge binary's `--verdict`: exit 0 pass, 3 fail, 4 inconclusive) grades one call so a script can gate on it.
+
+- **Never pass on absence.** No viewer windows is `inconclusive`; anything unmeasured (no audio rows, RTT 0, a host that doesn't count underruns) goes in `notJudged`.
+- **Judge by the share of bad windows, not a total** — one hiccup and a fault that never stopped can sum to the same number.
+- **`Thresholds` are starting points** read off the rc.14–rc.18 reports, not fitted to labelled calls. Tune them against real bundles, and add the bundle's shape to `DiagnosticsVerdictTests`.
+- **Pair on SSRC and time**: SSRCs restart per share, so the number alone matches unrelated calls.
+- **Don't add a check on an event nothing records.** `capture.failed`, `capture.restarted` and `transport.receive_loop.failed` are registered but have no call site, so a dead capture is currently invisible here.
 
 ## Host wiring
 

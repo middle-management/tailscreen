@@ -36,7 +36,7 @@ Non-obvious targets (each reproduces the CI job of the same name):
 - `make test-differential` — Swift pipeline vs Go SDK driven with identical seeded input (`Packages/TailscreenDifferential`). Separate package because two Go c-archives can't share one binary.
 - `make test-conformance` — vectors against `sdk/go`. CI's `linux-conformance` also runs `cd sdk/go && go test ./...` and `make libtailscreen-check`; reproduce all three before calling it flaky.
 - `make test-l10n` — catalog tests, plain and under TSan; scans all app source trees for missing `L("…")` keys (the only check on GTK/WinUI strings).
-- `make merge-diagnostics FILES="a.jsonl b.jsonl"` — merge two diagnostics bundles; needs no libtailscale/Go/libopus.
+- `make merge-diagnostics FILES="a.jsonl b.jsonl"` — merge two diagnostics bundles; needs no libtailscale/Go/libopus. `make call-verdict FILES=…` grades the same bundles PASS/FAIL/INCONCLUSIVE.
 - `make test-e2e` — local headscale in Docker. `make web-viewer` / `make test-web-spike` — see `.claude/rules/web-viewer.md`.
 
 Bare `swift` commands for the mac app run from `Apps/macOS/` (no manifest at the root), and only after `make tailscale`.
