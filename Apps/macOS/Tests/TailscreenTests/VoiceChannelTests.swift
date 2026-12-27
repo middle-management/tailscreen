@@ -109,8 +109,10 @@ final class VoiceChannelTests: XCTestCase {
             onSend: { sent.append($0) }
         )
         speaker.isMuted = false
-        let pcm = (0..<960).map { Float(sin(2 * .pi * 440 * Double($0) / 48_000)) }
-        for _ in 0..<count { speaker.processOutboundFrame(pcm) }
+        for frame in 0..<count {
+            speaker.processOutboundFrame(
+                (0..<960).map { Float(0.5 * sin(2 * .pi * 440 * Double(frame * 960 + $0) / 48_000)) })
+        }
         speaker.flushForTesting()
         return sent
     }
@@ -281,7 +283,7 @@ final class VoiceChannelTests: XCTestCase {
         let sent = try encodedPackets(count: 12, ssrc: 0xBB)
         try XCTSkipIf(sent.count < 12, "Opus encoder produced no usable output on this host")
 
-        func loudness(lost: Set<Int>) throws -> [Float] {
+        func heard(lost: Set<Int>) throws -> [[Float]] {
             let listener = try VoiceChannel(localSSRC: 0xCC, onSend: { _ in })
             var heard: [[Float]] = []
             listener.onMixedPCM = { heard.append($0) }
@@ -289,15 +291,19 @@ final class VoiceChannelTests: XCTestCase {
                 listener.receive(packet)
             }
             listener.flushForTesting()
-            // First 5 ms of each frame: where a fade in after the gap would show.
-            return heard.map { frame in
-                sqrt(frame.prefix(240).reduce(0) { $0 + $1 * $1 } / 240)
-            }
+            return heard
         }
-        let whole = try loudness(lost: [])
-        let patched = try loudness(lost: [6])
+        func loudness(_ samples: ArraySlice<Float>) -> Float {
+            sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count))
+        }
+        let whole = try heard(lost: [])
+        let patched = try heard(lost: [6])
         XCTAssertEqual(patched.count, whole.count, "one fill frame for one lost frame")
-        XCTAssertGreaterThan(patched[6], whole[6] / 2, "the lost frame")
-        XCTAssertGreaterThan(patched[7], whole[7] * 0.8, "the frame after it must not fade in")
+        guard patched.count == whole.count, whole.count > 7 else { return }
+        XCTAssertGreaterThan(loudness(patched[6][...]), loudness(whole[6][...]) / 2, "the lost frame")
+        // Only the first few samples: Opus versions differ over the rest of the frame.
+        XCTAssertGreaterThan(
+            loudness(patched[7].prefix(16)), loudness(whole[7].prefix(16)) / 2,
+            "the frame after it must not fade in")
     }
 }

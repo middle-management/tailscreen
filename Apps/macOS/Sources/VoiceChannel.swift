@@ -995,6 +995,7 @@ final class MicCapture {
         if Self.isTestToneEnabled {
             startTestTone()
             isCapturing = true
+            channel.noteCapturing(true)
             logger.log("MicCapture: capture started in TEST-TONE mode (440 Hz sine, no mic).")
             return
         }

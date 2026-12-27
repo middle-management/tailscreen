@@ -39,8 +39,17 @@ typealias ViewerSessionEnding = ViewerSessionEndReason
 
 @MainActor
 class AppState: ObservableObject {
-    @Published var sharingState: SharingState = .idle
-    @Published var connectionState: ConnectionState = .idle
+    @Published var sharingState: SharingState = .idle {
+        didSet { updateSessionActivity() }
+    }
+    @Published var connectionState: ConnectionState = .idle {
+        didSet { updateSessionActivity() }
+    }
+    private let sessionActivity = SessionActivity()
+    private func updateSessionActivity() {
+        sessionActivity.update(
+            isInCall: sharingState == .starting || sharingState == .sharing || connectionState != .idle)
+    }
     /// True while a mid-share "Change Source…" flow is in flight. Disables
     /// the SharingCard's button so a second picker can't spawn on top.
     @Published var isChangingSource = false
