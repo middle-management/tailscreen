@@ -42,6 +42,14 @@ jobs:
           cache: false
       - name: Install libopus and coreutils
         run: brew install opus coreutils
+      - name: Download the relay's modules
+        working-directory: web/viewer
+        run: |
+          for attempt in 1 2 3; do
+            go mod download && exit 0
+            sleep $((attempt * 10))
+          done
+          exit 1
       - name: Build the app
         id: build
         run: make build
