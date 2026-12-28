@@ -784,6 +784,11 @@ public final class TsnetTransport {
         // drain it replaced) because the two take turns with a 5ms idle sleep
         // between them.
         let inbox = wiring.inbox
+        let audio = pipeline.session.audio
+        inbox.setShortcut { datagram in
+            datagram.from == dest
+                && audio.take(datagram.payload, nowNs: DispatchTime.now().uptimeNanoseconds)
+        }
         let receiveFailure = ReceiveFailureFlag()
         let receiveLogger = logger
         let receiverTask = Task.detached {
@@ -986,7 +991,7 @@ public final class TsnetTransport {
             // legitimately sends nothing.
             if TransportEndDecision.idleTimedOut(
                 nowNs: DispatchTime.now().uptimeNanoseconds,
-                lastDatagramNs: lastDatagramNs,
+                lastDatagramNs: max(lastDatagramNs, audio.lastArrivalNs),
                 isPendingApproval: session.isPendingApproval)
             {
                 logger.log("▶ Nothing from the sharer for >idle timeout — assuming it is gone.")

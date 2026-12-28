@@ -185,12 +185,11 @@ public final class ViewerSession {
 
     private let decoder: VideoDecoding
     private let videoSink: VideoSink
-    private let audioSink: AudioSink?
     private let onControlToSend: (Data) -> Void
     /// Optional raw-audio passthrough. When set, inbound audio RTP (PT 98/99)
     /// is handed to the host verbatim and the built-in Opus path is skipped,
     /// so a host with its own audio pipeline (macOS's `VoiceChannel`) owns
-    /// decode. nil ⇒ the built-in `audioSink` path runs.
+    /// decode. nil ⇒ `audio` plays it.
     private let onAudioDatagram: ((Data) -> Void)?
 
     // MARK: Video path
@@ -225,9 +224,9 @@ public final class ViewerSession {
     /// sharer needs the identical demux to hear its viewers): bounded decoder
     /// map, loss-resilient (Opus-PLC concealment, decoder-failure cooldown,
     /// adaptive jitter target), built on the same `VoiceReceiveDecisions` the
-    /// macOS `VoiceChannel` pipeline uses. The session threads its `tick`
-    /// clock into `ingest(_:nowNs:)` so those decisions age deterministically.
-    private let voiceDownlink = VoiceDownlink()
+    /// macOS `VoiceChannel` pipeline uses. Unused when the host decodes audio
+    /// itself (`onAudioDatagram`).
+    public let audio: ViewerAudioReceiver
 
     // MARK: Session state
 
@@ -291,7 +290,7 @@ public final class ViewerSession {
         self.caps = caps
         self.decoder = decoder
         self.videoSink = videoSink
-        self.audioSink = audioSink
+        self.audio = ViewerAudioReceiver(sink: audioSink)
         self.onControlToSend = onControlToSend
         self.onAudioDatagram = onAudioDatagram
 
@@ -320,16 +319,6 @@ public final class ViewerSession {
         }
         decoder.onDecodeFailure = { [weak self] in
             self?.handleDecodeFailure()
-        }
-
-        // Voice and system audio are already summed per 20ms slot by the
-        // downlink's mixer: `AudioSink` is one device playing in turn, so
-        // handing it each SSRC separately would time-multiplex streams
-        // instead of mixing them. macOS keeps a separate player node for
-        // system audio and uses `onAudioDatagram` instead, never reaching
-        // this path. Captured directly so the callback doesn't retain the session.
-        if let audioSink {
-            voiceDownlink.onMixedPCM = { pcm in audioSink.play(pcm) }
         }
     }
 
@@ -387,7 +376,6 @@ public final class ViewerSession {
             videoPacketsReceived += 1
             handleVideo(data, header: header)
         case RTPHeader.voicePayloadType, RTPHeader.systemAudioPayloadType:
-            audioPacketsReceived += 1
             handleAudio(data)
         default:
             unknownPayloadPackets += 1  // Unknown PT — drop (forward compatible).
@@ -492,7 +480,7 @@ public final class ViewerSession {
         drainFrameMailbox()
         var snapshot = Diagnostics()
         snapshot.videoPacketsReceived = videoPacketsReceived
-        snapshot.audioPacketsReceived = audioPacketsReceived
+        snapshot.audioPacketsReceived = audio.packetCount
         snapshot.controlPacketsReceived = controlPacketsReceived
         snapshot.unknownPayloadPackets = unknownPayloadPackets
         snapshot.undecodablePackets = undecodablePackets
@@ -514,7 +502,6 @@ public final class ViewerSession {
     }
 
     private var videoPacketsReceived = 0
-    private var audioPacketsReceived = 0
     private var controlPacketsReceived = 0
     private var unknownPayloadPackets = 0
     private var undecodablePackets = 0
@@ -980,11 +967,11 @@ public final class ViewerSession {
         // Host owns audio decode (e.g. macOS's VoiceChannel): hand it the raw
         // datagram and skip the built-in Opus path. Host demuxes PT 98/99 itself.
         if let onAudioDatagram {
+            audio.count(nowNs: nowNs)
             onAudioDatagram(data)
             return
         }
-        guard audioSink != nil else { return }
-        voiceDownlink.ingest(data, nowNs: nowNs)
+        audio.play(data, nowNs: nowNs)
     }
 
     // MARK: - Feedback emission

@@ -41,13 +41,21 @@ final class DatagramInbox: Sendable {
 
     private let capacity: Int
     private let state = Guarded(State())
+    private let shortcut = Guarded<(@Sendable (Datagram) -> Bool)?>(nil)
 
     init(capacity: Int = DatagramInbox.defaultCapacity) {
         self.capacity = capacity
     }
 
+    /// Offer each datagram to `take` first, on the thread that read it. Those
+    /// it returns true for never reach the run loop.
+    func setShortcut(_ take: @escaping @Sendable (Datagram) -> Bool) {
+        shortcut.withLock { $0 = take }
+    }
+
     /// Enqueue one datagram. Called from the receive task.
     func push(_ datagram: Datagram) {
+        if let take = shortcut.withLock({ $0 }), take(datagram) { return }
         state.withLock { s in
             guard !s.closed else { return }
             if s.count >= capacity {
@@ -95,6 +103,7 @@ final class DatagramInbox: Sendable {
     /// still be unwinding its own `recv` when the loop exits; this makes its
     /// last push a no-op instead of a leak.
     func close() {
+        shortcut.withLock { $0 = nil }
         state.withLock { s in
             s.closed = true
             s.storage.removeAll()
