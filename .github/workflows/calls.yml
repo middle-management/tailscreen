@@ -16,6 +16,7 @@ on:
       - 'scripts/e2e-calls.sh'
       - 'scripts/e2e-all-calls.sh'
       - 'scripts/e2e-motion-*'
+      - 'scripts/e2e-windows-crash.ps1'
       - 'scripts/e2e-wait-artifact.sh'
       - '.github/actions/cross-call/**'
       - 'web/viewer/cmd/localderp/**'
