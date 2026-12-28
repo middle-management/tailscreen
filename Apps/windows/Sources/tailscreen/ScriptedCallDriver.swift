@@ -29,7 +29,10 @@ func driveScriptedCall(_ state: AppUIState) {
             if let problem = state.shareDetail { markOnce("share-problem", problem) }
             if !state.detail.isEmpty { markOnce("problem", state.detail) }
             if state.frameGeneration > 0 { markOnce("first-frame", "") }
-            for guest in state.sharing.pendingViewers { state.approveGuest(guest.id) }
+            for guest in state.sharing.pendingViewers {
+                state.approveGuest(guest.id)
+                markOnce("joined", "")
+            }
             if call.speaks {
                 if state.sharing.micAvailable, !state.sharing.micOn { state.toggleShareMic() }
                 if state.micAvailable, !state.micOn { state.toggleMic() }

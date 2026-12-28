@@ -2,7 +2,8 @@ name: Mac calls (nightly)
 
 # Two real app instances call each other on one hosted Mac, on a clean, a
 # lossy, a slow and a hopeless network, and each call is graded from its
-# diagnostics. Nightly rather than per pull request: hosted Macs are scarce.
+# diagnostics. Then it calls a Windows and a Linux machine over the internet,
+# once each way. Nightly rather than per pull request: hosted Macs are scarce.
 on:
   schedule:
     - cron: '43 4 * * *'
@@ -20,11 +21,12 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read # to see what the other machine sent
 
 jobs:
   mac-calls:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       TAILSCREEN_E2E_TOOLS: ${{ github.workspace }}/.e2e-tools
       PKG_CONFIG_PATH: ${{ github.workspace }}/Packages/TailscaleKit:/opt/homebrew/lib/pkgconfig
@@ -33,6 +35,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+      - name: Stop macOS indexing files and looking for updates
+        run: |
+          sudo mdutil -a -i off || true
+          sudo softwareupdate --schedule off || true
       - name: Date files by content, so the build cache applies
         run: |
           ./scripts/stable-mtimes.sh
@@ -97,12 +103,6 @@ jobs:
           sleep 10
           mkdir -p "$RUNNER_TEMP/mac-link/crashes"
           cp ~/Library/Logs/DiagnosticReports/*.ips "$RUNNER_TEMP/mac-link/crashes/" 2>/dev/null || true
-      - name: Clean network, both sides talking
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          TAILSCREEN_E2E_TONE: '1'
-          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/clean
-        run: ./scripts/e2e-mac-link.sh
       - name: Lossy network, must still be good
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
@@ -125,6 +125,44 @@ jobs:
           TAILSCREEN_E2E_DELAY: '400'
           TAILSCREEN_E2E_EXPECT: FAIL
         run: ./scripts/e2e-mac-link.sh
+      # Last of the four: the only one graded on sound, which a Mac still busy
+      # from starting up spoils.
+      - name: Clean network, both sides talking
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TAILSCREEN_E2E_TONE: '1'
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/clean
+        run: ./scripts/e2e-mac-link.sh
+      # The real internet differs from night to night, so not on pull requests.
+      # The other two jobs make the same calls, in the same order.
+      - name: Share to the Windows machine
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: ./.github/actions/cross-call
+        with:
+          call: mac-to-windows
+          side: sharer
+          peer: windows-calls
+      - name: Watch the Windows machine
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: ./.github/actions/cross-call
+        with:
+          call: windows-to-mac
+          side: viewer
+          peer: windows-calls
+      - name: Watch the Linux machine
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: ./.github/actions/cross-call
+        with:
+          call: linux-to-mac
+          side: viewer
+          peer: linux-calls
+      - name: Share to the Linux machine
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: ./.github/actions/cross-call
+        with:
+          call: mac-to-linux
+          side: sharer
+          peer: linux-calls
       - name: Write the summary
         if: always()
         run: |
@@ -150,3 +188,41 @@ jobs:
             ${{ runner.temp }}/mac-link/*/diagnostics/**
           if-no-files-found: warn
           retention-days: 7
+
+  # Holds the other machines back until GitHub has found a Mac, which can take
+  # an hour or never happen.
+  mac-found:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Wait for the Mac
+        run: |
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
+          while true; do
+            status="$(gh api "$jobs" --jq '.jobs[] | select(.name == "mac-calls") | .status')" || status=""
+            case "$status" in
+              in_progress) exit 0 ;;
+              completed) echo "::error::the Mac job ended before the others could start"; exit 1 ;;
+            esac
+            sleep 15
+          done
+
+  windows-calls:
+    needs: mac-found
+    uses: ./.github/workflows/app-windows.yml
+    with:
+      arch: x64
+      run_calls: true
+      call_peer: mac
+      # Built with hooks that approve guests by themselves: never hand it out.
+      upload_dist: false
+    secrets: inherit
+
+  linux-calls:
+    needs: mac-found
+    uses: ./.github/workflows/calls-linux.yml
+    with:
+      call_peer: mac

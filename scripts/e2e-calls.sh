@@ -12,6 +12,11 @@
 # losing and delaying, so it needs no root and works the same on Windows.
 # TAILSCREEN_E2E_EXPECT=FAIL inverts the grade, for a network no call survives:
 # it proves the verdict notices.
+# TAILSCREEN_E2E_SIDE=sharer or viewer runs that side alone, for a call between
+# two machines (`calls.yml`, `mac-calls.yml`) over the public relays. The two trade files: the
+# viewer needs the sharer's link in $OUT/sharer/token, and the sharer waits for
+# what the viewer recorded in $OUT/peer, then grades both.
+# TAILSCREEN_E2E_RELAY_MAP_URL replaces the public relays.
 #
 # TAILSCREEN_BIN must be built with TAILSCREEN_E2E_HOOKS=1. On Linux this also
 # needs Xvfb, xcompmgr, libx11-dev, PipeWire with its ALSA plugin, and
@@ -22,7 +27,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "$(uname -s)" in
     Linux) HOST=linux EXE="" ;;
     MINGW* | MSYS*) HOST=windows EXE=.exe ;;
-    *) echo "use e2e-mac-link.sh on a Mac" >&2; exit 2 ;;
+    Darwin) exec "$ROOT/scripts/e2e-mac-link.sh" ;;
+    *) echo "unknown system" >&2; exit 2 ;;
 esac
 
 BIN="${TAILSCREEN_BIN:-$ROOT/Apps/linux/.build/debug/tailscreen}"
@@ -35,6 +41,8 @@ LOSS="${TAILSCREEN_E2E_LOSS:-0}"
 DELAY="${TAILSCREEN_E2E_DELAY:-0}"
 EXPECT="${TAILSCREEN_E2E_EXPECT:-PASS}"
 TONE="${TAILSCREEN_E2E_TONE:-0}"
+SIDES="${TAILSCREEN_E2E_SIDE:-sharer viewer}"
+PEER_WAIT="${TAILSCREEN_E2E_PEER_WAIT:-300}"
 mkdir -p "$OUT" "$TOOLS"
 REPORT="$OUT/report.txt"
 : > "$REPORT"
@@ -42,6 +50,7 @@ PIDS=()
 declare -A SCREENS=()
 
 report() { echo "$*" | tee -a "$REPORT"; }
+runs() { [[ " $SIDES " == *" $1 "* ]]; }
 alive() { kill -0 "$1" 2>/dev/null; }
 # A path the app can read; Git Bash's own form means nothing to it.
 native() { if [ "$HOST" = windows ]; then cygpath -m "$1"; else echo "$1"; fi; }
@@ -106,29 +115,32 @@ start() {
 
 [ -x "$BIN" ] || { echo "no app at $BIN; build it with TAILSCREEN_E2E_HOOKS=1" >&2; exit 2; }
 
-[ -x "$TOOLS/localderp$EXE" ] \
+[ "$SIDES" != "sharer viewer" ] || [ -x "$TOOLS/localderp$EXE" ] \
     || (cd "$ROOT/web/viewer" && go build -o "$(native "$TOOLS")/localderp$EXE" ./cmd/localderp)
 # Built before the call: compiling during it would load the machine under test.
 GRADER="$TOOLS/grader$EXE"
-if [ ! -x "$GRADER" ]; then
+if runs sharer && [ ! -x "$GRADER" ]; then
     swift build --package-path "$ROOT/Packages/TailscreenKit" --product tailscreen-diagnostics-merge
     cp "$(swift build --package-path "$ROOT/Packages/TailscreenKit" --show-bin-path)/tailscreen-diagnostics-merge$EXE" "$GRADER"
 fi
 
-start relay "$TOOLS/localderp$EXE" -host 127.0.0.1 -loss "$LOSS" -delay "${DELAY}ms"
-RELAY=$STARTED
-for _ in $(seq 30); do
-    MAP="$(sed -nE 's/.*LOCALDERP derpmap=([^ ]+).*/\1/p' "$OUT/relay.log")"
-    [ -z "$MAP" ] || break
-    alive "$RELAY" || fail "relay"
-    sleep 0.5
-done
-[ -n "$MAP" ] || fail "relay"
-if [ "$LOSS" != 0 ] || [ "$DELAY" != 0 ]; then
-    export TS_DEBUG_ALWAYS_USE_DERP=1
-    report "PASS relay, losing $LOSS% and adding $DELAY ms each way"
-else
-    report "PASS relay"
+MAP="${TAILSCREEN_E2E_RELAY_MAP_URL:-}"
+if [ "$SIDES" = "sharer viewer" ]; then
+    start relay "$TOOLS/localderp$EXE" -host 127.0.0.1 -loss "$LOSS" -delay "${DELAY}ms"
+    RELAY=$STARTED
+    for _ in $(seq 30); do
+        MAP="$(sed -nE 's/.*LOCALDERP derpmap=([^ ]+).*/\1/p' "$OUT/relay.log")"
+        [ -z "$MAP" ] || break
+        alive "$RELAY" || fail "relay"
+        sleep 0.5
+    done
+    [ -n "$MAP" ] || fail "relay"
+    if [ "$LOSS" != 0 ] || [ "$DELAY" != 0 ]; then
+        export TS_DEBUG_ALWAYS_USE_DERP=1
+        report "PASS relay, losing $LOSS% and adding $DELAY ms each way"
+    else
+        report "PASS relay"
+    fi
 fi
 
 SHARER_ENV=() VIEWER_ENV=()
@@ -137,7 +149,7 @@ if [ "$HOST" = linux ]; then
     # A screen each, so the viewer's window is not in the picture it is showing,
     # and a session bus each: on one bus the second app hands over to the first
     # and exits.
-    for side in sharer viewer; do
+    for side in $SIDES; do
         mkdir -p "$OUT/home-$side"
         mkfifo "$OUT/display-$side" 2>/dev/null || true
         Xvfb -displayfd 9 -screen 0 1280x800x24 -nolisten tcp 9<> "$OUT/display-$side" \
@@ -173,16 +185,18 @@ if [ "$HOST" = linux ]; then
     pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=calls
         media.class=Audio/Sink object.linger=true audio.position=[FL FR] }' > /dev/null \
         || fail "sound card"
-    for side in sharer viewer; do
+    for side in $SIDES; do
         echo 'pcm.!default { type pipewire }' > "$OUT/home-$side/.asoundrc"
     done
     # An app that opens a sound card nobody is running waits for it forever.
     sleep 1
     alive "$STARTED" || fail "sound card"
 else
-    start motion powershell -NoProfile -ExecutionPolicy Bypass \
-        -File "$(native "$ROOT/scripts/e2e-motion-windows.ps1")"
-    for side in sharer viewer; do
+    if runs sharer; then
+        start motion powershell -NoProfile -ExecutionPolicy Bypass \
+            -File "$(native "$ROOT/scripts/e2e-motion-windows.ps1")"
+    fi
+    for side in $SIDES; do
         mkdir -p "$OUT/home-$side"
         declare -n vars="${side^^}_ENV"
         vars=(LOCALAPPDATA="$(cygpath -w "$OUT/home-$side")")
@@ -201,31 +215,46 @@ launch() {
         TAILSCREEN_DIAGNOSTICS_EXPORT_DIR="$(native "$OUT/diagnostics/$side")" "$BIN"
 }
 
-launch sharer "${SHARER_ENV[@]}" TAILSCREEN_AUTOSTART_SHARE=link TAILSCREEN_E2E_RELAY_MAP_URL="$MAP"
-SHARER=$STARTED
-wait_for 90 "$OUT/sharer/token" "$SHARER" || fail "capture + link"
-report "PASS capture + link"
+if runs sharer; then
+    launch sharer "${SHARER_ENV[@]}" TAILSCREEN_AUTOSTART_SHARE=link TAILSCREEN_E2E_RELAY_MAP_URL="$MAP"
+    SHARER=$STARTED
+    wait_for 90 "$OUT/sharer/token" "$SHARER" || fail "capture + link"
+    report "PASS capture + link"
+fi
 
-launch viewer "${VIEWER_ENV[@]}" TAILSCREEN_AUTOJOIN_LINK="$(cat "$OUT/sharer/token")"
-VIEWER=$STARTED
-wait_for 90 "$OUT/viewer/first-frame" "$VIEWER" || fail "first decoded frame"
-report "PASS first decoded frame"
+if runs viewer; then
+    [ -s "$OUT/sharer/token" ] || fail "the other machine shared no link"
+    launch viewer "${VIEWER_ENV[@]}" TAILSCREEN_AUTOJOIN_LINK="$(cat "$OUT/sharer/token")"
+    VIEWER=$STARTED
+    wait_for 90 "$OUT/viewer/first-frame" "$VIEWER" || fail "first decoded frame"
+    report "PASS first decoded frame"
 
-sleep "$SUSTAIN"
-shot end
-alive "$SHARER" || fail "sustained: sharer exited"
-alive "$VIEWER" || fail "sustained: viewer exited"
-report "PASS still running after ${SUSTAIN}s"
+    sleep "$SUSTAIN"
+    shot end
+    ! runs sharer || alive "$SHARER" || fail "sustained: sharer exited"
+    alive "$VIEWER" || fail "sustained: viewer exited"
+    report "PASS still running after ${SUSTAIN}s"
+else
+    wait_for "$PEER_WAIT" "$OUT/sharer/joined" "$SHARER" || fail "the other machine never joined"
+    # Stop soon after the viewer does: 15 s of silence is graded as a lost viewer.
+    sleep $((SUSTAIN + 10))
+    alive "$SHARER" || fail "sustained: sharer exited"
+    report "PASS the other machine joined"
+fi
 
-touch "$OUT/sharer/end" "$OUT/viewer/end"
-for side in sharer viewer; do
-    pid=$SHARER
-    [ "$side" = sharer ] || pid=$VIEWER
+for side in $SIDES; do touch "$OUT/$side/end"; done
+for side in $SIDES; do
+    if [ "$side" = sharer ]; then pid=$SHARER; else pid=$VIEWER; fi
     wait_for 20 "$OUT/$side/ended" "$pid" || [ -e "$OUT/$side/ended" ] \
         || fail "diagnostics: $side exported nothing"
 done
+if ! runs viewer; then
+    wait_for "$PEER_WAIT" "$OUT/peer" $$ || fail "the other machine sent nothing back"
+    sed 's/^/other machine: /' "$OUT/peer/report.txt" | tee -a "$REPORT"
+    cp -r "$OUT/peer/diagnostics/viewer" "$OUT/diagnostics/" || fail "the other machine recorded nothing"
+fi
 # The grader passes a side that recorded no call, having nothing against it.
-jq -e 'select(.event == "hello.ack.sent")' "$OUT"/diagnostics/sharer/*.jsonl > /dev/null \
+! runs sharer || jq -e 'select(.event == "hello.ack.sent")' "$OUT"/diagnostics/sharer/*.jsonl > /dev/null \
     || fail "diagnostics: the sharer recorded no call"
 jq -e 'select(.event == "hello.ack.received")' "$OUT"/diagnostics/viewer/*.jsonl > /dev/null \
     || fail "diagnostics: the viewer recorded no call"
@@ -239,6 +268,8 @@ if [ "$LOSS" != 0 ]; then
     [ "$REPAIRS" -gt 0 ] || fail "bad network: the call lost no packets, so it took another path"
     report "PASS call was lossy: $REPAIRS repairs"
 fi
+
+runs sharer || exit 0
 
 if [ "$TONE" = 1 ]; then
     for side in sharer viewer; do

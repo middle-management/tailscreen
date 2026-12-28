@@ -1,0 +1,90 @@
+name: Linux calls (reusable)
+
+# The Linux side of the nightly calls, for calls.yml and mac-calls.yml.
+on:
+  workflow_call:
+    inputs:
+      call_peer:
+        description: >-
+          The machine to call over the internet, windows or mac, whose job is
+          named `<peer>-calls`.
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    # Noble, not the app's own jammy: its PipeWire is the first with the ALSA
+    # plugin as a package of its own.
+    container: swift:6.3-noble
+    env:
+      TAILSCREEN_E2E_HOOKS: '1'
+      TAILSCREEN_E2E_TOOLS: ${{ github.workspace }}/.e2e-tools
+      TAILSCREEN_E2E_DIR: ${{ github.workspace }}/.e2e-calls
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Use the runner-local apt mirror
+        uses: ./.github/actions/apt-mirror
+      - name: Install the app's libraries, a screen and a sound card
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            libgtk-4-dev gir1.2-gtk-4.0 libgirepository1.0-dev libepoxy-dev libgl1-mesa-dri \
+            libxtst-dev libopus-dev libavcodec-dev libavutil-dev libasound2-dev \
+            libxcb1-dev libxcb-shm0-dev libdbus-1-dev libpipewire-0.3-dev \
+            pkg-config make gcc libc6-dev ca-certificates \
+            xvfb xcompmgr libx11-dev imagemagick dbus jq curl unzip \
+            pipewire pipewire-bin pipewire-alsa wireplumber
+      - name: Build libtailscale
+        uses: ./.github/actions/bootstrap
+        with:
+          go: setup-go
+          libtailscale: host
+      # Bootstrap skips Go on a cache hit, and the relay needs it.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: web/viewer/go.mod
+          cache: false
+      - name: Test the relay's bad networks
+        if: inputs.call_peer == 'windows'
+        run: cd web/viewer && go test ./cmd/localderp
+      - name: Build the app
+        run: |
+          PKG_CONFIG_PATH="$PWD/Packages/TailscaleKit" \
+            swift build --package-path Apps/linux --product tailscreen
+      # Not in the Mac's run too: once a night is enough.
+      - name: Call on four networks
+        if: inputs.call_peer == 'windows'
+        run: ./scripts/e2e-all-calls.sh
+      - name: Upload logs and screenshots
+        if: ${{ always() && inputs.call_peer == 'windows' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-calls
+          include-hidden-files: true
+          path: |
+            .e2e-calls/*/*.log
+            .e2e-calls/*/*.png
+            .e2e-calls/*/*.txt
+            .e2e-calls/*/diagnostics/**
+          if-no-files-found: warn
+          retention-days: 7
+      # The real internet differs from night to night, so not on pull requests.
+      # The other machine's job runs the same two, in the same order.
+      - name: Share to the ${{ inputs.call_peer }} machine
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: ./.github/actions/cross-call
+        with:
+          call: linux-to-${{ inputs.call_peer }}
+          side: sharer
+          peer: ${{ inputs.call_peer }}-calls
+      - name: Watch the ${{ inputs.call_peer }} machine
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: ./.github/actions/cross-call
+        with:
+          call: ${{ inputs.call_peer }}-to-linux
+          side: viewer
+          peer: ${{ inputs.call_peer }}-calls

@@ -26,8 +26,13 @@ final class ToneSource: BlockingPCMSource {
         let start = startNs ?? clock()
         startNs = start
         let nextDue = start + (periodsRead + 1) * Self.periodNs
-        while clock() < nextDue { sleep(nextDue - clock()) }
-        let due = (clock() - start) / Self.periodNs
+        // One look per turn: the time may pass between two, and `nextDue - now` trap.
+        var now = clock()
+        while now < nextDue {
+            sleep(nextDue - now)
+            now = clock()
+        }
+        let due = (now - start) / Self.periodNs
         let count = Int(due - periodsRead) * Self.samplesPerPeriod
         periodsRead = due
         let samples = (samplesRead..<(samplesRead + count)).map {
