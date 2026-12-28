@@ -66,7 +66,7 @@ Ten files under `.github/workflows/`; find current jobs/legs with `rg` rather th
 
 `soak.yml`, nightly (`cron: 17 3 * * *`) + `workflow_dispatch`: runs `SoakTests` with `TAILSCREEN_SOAK=1`. Deterministic — a red nightly names its reproducing seed.
 
-`mac-calls.yml`, nightly (`cron: 43 4 * * *`) + `workflow_dispatch`, and on pull requests that touch it, `e2e-mac-link.sh` or `net-impair.sh`: `scripts/e2e-mac-link.sh` on four networks. A red run names the call and why it was graded bad; the `mac-calls` artifact has both apps' logs, diagnostics, screenshots and any crash report. "Not acquired by Runner" means GitHub had no free Mac, so nothing ran.
+`mac-calls.yml`, nightly (`cron: 43 4 * * *`) + `workflow_dispatch`, and on pull requests that touch it, `e2e-mac-link.sh` or `net-impair.sh`: `scripts/e2e-mac-link.sh` on four networks. A red run names the call and why it was graded bad; the `mac-calls` artifact has both apps' logs, diagnostics, screenshots and any crash report. "Not acquired by Runner" means GitHub had no free Mac, so nothing ran. The Mac has no idle time to spare: if sound "ran dry" on both sides at once, compare `load.txt` (a load of 20 to 30 passes, 40 did not) before suspecting the app.
 
 `calls.yml`, nightly (`cron: 11 4 * * *`) + `workflow_dispatch`, and on pull requests that touch the test: `scripts/e2e-all-calls.sh` on Linux (`calls-linux.yml`: Xvfb + PipeWire in the noble container) and on Windows (`app-windows.yml` with `run_calls: true`, from the staged `dist/`). Artifacts `linux-calls` and `windows-calls`. `run_calls` builds with `TAILSCREEN_E2E_HOOKS=1`, whose app approves guests by itself: never combine it with an upload of the app, and it never saves the shared build cache.
 

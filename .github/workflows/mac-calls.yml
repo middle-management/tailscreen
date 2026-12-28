@@ -35,6 +35,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+      - name: Stop macOS indexing files and looking for updates
+        run: |
+          sudo mdutil -a -i off || true
+          sudo softwareupdate --schedule off || true
       - name: Date files by content, so the build cache applies
         run: |
           ./scripts/stable-mtimes.sh
@@ -99,12 +103,6 @@ jobs:
           sleep 10
           mkdir -p "$RUNNER_TEMP/mac-link/crashes"
           cp ~/Library/Logs/DiagnosticReports/*.ips "$RUNNER_TEMP/mac-link/crashes/" 2>/dev/null || true
-      - name: Clean network, both sides talking
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          TAILSCREEN_E2E_TONE: '1'
-          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/clean
-        run: ./scripts/e2e-mac-link.sh
       - name: Lossy network, must still be good
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
@@ -126,6 +124,14 @@ jobs:
           TAILSCREEN_E2E_LOSS: '5'
           TAILSCREEN_E2E_DELAY: '400'
           TAILSCREEN_E2E_EXPECT: FAIL
+        run: ./scripts/e2e-mac-link.sh
+      # Last of the four: the only one graded on sound, which a Mac still busy
+      # from starting up spoils.
+      - name: Clean network, both sides talking
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TAILSCREEN_E2E_TONE: '1'
+          TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/clean
         run: ./scripts/e2e-mac-link.sh
       # The real internet differs from night to night, so not on pull requests.
       # The other two jobs make the same calls, in the same order.
