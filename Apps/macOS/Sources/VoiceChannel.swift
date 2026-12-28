@@ -67,6 +67,8 @@ final class VoiceChannel: @unchecked Sendable {
     private var uplinkPeak: Float = 0
     private var uplinkSumOfSquares = 0.0
     private var uplinkLevelSamples = 0
+    private var uplinkBrightness = UplinkBrightness()
+    private var inboundBrightness = VoiceBrightness()
     /// Counters as of the previous `audio.summary`, so each row carries
     /// deltas rather than running totals.
     private var lastSummaryStats = VoiceStats()
@@ -90,6 +92,8 @@ final class VoiceChannel: @unchecked Sendable {
         var sampleRate: Double = 0
         var channels = 0
         var voiceProcessing = false
+        /// Longest tap buffer since the last row.
+        var lumpMs = 0.0
     }
     private let captureNote = OSAllocatedUnfairLock<CaptureNote>(initialState: CaptureNote())
 
@@ -99,6 +103,11 @@ final class VoiceChannel: @unchecked Sendable {
             $0.sampleRate = sampleRate
             $0.channels = channels
         }
+    }
+
+    /// Called for every buffer from the input tap.
+    func noteCaptureBuffer(milliseconds: Double) {
+        captureNote.withLock { $0.lumpMs = max($0.lumpMs, milliseconds) }
     }
 
     /// Whether VPIO (echo cancellation, noise suppression, gain) is engaged.
@@ -159,6 +168,7 @@ final class VoiceChannel: @unchecked Sendable {
             self.maybeRecordAudioSummary(nowNs: DispatchTime.now().uptimeNanoseconds)
             self.maybeRecordUplinkSummary(nowNs: DispatchTime.now().uptimeNanoseconds)
             self.noteUplinkLevels(of: pcm)
+            self.uplinkBrightness.add(pcm, nowNs: DispatchTime.now().uptimeNanoseconds)
             do {
                 guard let au = try self.encoder.encode(pcm: pcm) else { return }
                 self.uplinkStats.framesEncoded += 1
@@ -195,6 +205,8 @@ final class VoiceChannel: @unchecked Sendable {
             self.uplinkPeak = 0
             self.uplinkSumOfSquares = 0
             self.uplinkLevelSamples = 0
+            self.uplinkBrightness = UplinkBrightness()
+            self.inboundBrightness = VoiceBrightness()
             self.lastSummaryStats = VoiceStats()
             self.voiceSSRCsThisWindow.removeAll()
             self.systemAudioThisWindow = false
@@ -322,6 +334,7 @@ final class VoiceChannel: @unchecked Sendable {
             if VoiceReceiveDecisions.clampToUnitRange(&samples) {
                 statsLock.withLock { $0.systemAudioClampedBuffers += 1 }
             }
+            uplinkBrightness.notePlayback(samples, nowNs: now)
             emit(samples)
         } catch {
             recordDecodeFailure(for: parsed.ssrc, error: error, nowNs: now)
@@ -453,6 +466,7 @@ final class VoiceChannel: @unchecked Sendable {
             // here as the single frame the playback queue receives, and
             // counting raw arrivals would read two people talking as a burst.
             playoutBacklog.noteFrameQueued(nowNs: nowNs)
+            uplinkBrightness.notePlayback(frame, nowNs: nowNs)
             emit(frame)
         }
     }
@@ -465,6 +479,7 @@ final class VoiceChannel: @unchecked Sendable {
             let raw = try decoder.decode(au: parsed.au)
             decoderFailures.removeValue(forKey: parsed.ssrc)
             guard !raw.isEmpty else { return }
+            inboundBrightness.add(raw)
             var samples = raw
             if VoiceReceiveDecisions.clampToUnitRange(&samples) {
                 let count = statsLock.withLock { stats -> Int in
@@ -554,7 +569,8 @@ final class VoiceChannel: @unchecked Sendable {
             jitterTargetDepth: jitterTargetDepth.withLock { $0 },
             burstDepth: takeBurstDepthForSummary(),
             outputDevice: outputDeviceName.withLock { $0 },
-            playbackQueueTracked: true)
+            playbackQueueTracked: true,
+            brightness: inboundBrightness.take())
         // Window bookkeeping above still advanced — a suppressed window
         // must not fold into the next.
         guard VoiceStats.shouldRecordSummary(context: context) else { return }
@@ -573,7 +589,10 @@ final class VoiceChannel: @unchecked Sendable {
     /// produces no row — no audio is moving either way.
     private func maybeRecordUplinkSummary(nowNs: UInt64) {
         guard let windowNs = uplinkSummarySampler.windowClosed(nowNs: nowNs) else { return }
-        let note = captureNote.withLock { $0 }
+        let note = captureNote.withLock { note -> CaptureNote in
+            defer { note.lumpMs = 0 }
+            return note
+        }
         let rms =
             uplinkLevelSamples > 0
             ? (uplinkSumOfSquares / Double(uplinkLevelSamples)).squareRoot() : 0
@@ -585,12 +604,15 @@ final class VoiceChannel: @unchecked Sendable {
             voiceProcessing: note.voiceProcessing,
             peakLevel: uplinkPeak,
             rmsLevel: rms,
-            encoderBitrate: OpusVoiceEncoder.defaultBitrate)
+            encoderBitrate: OpusVoiceEncoder.defaultBitrate,
+            captureLumpMs: note.lumpMs,
+            brightness: uplinkBrightness)
         // Gauges reset whether or not the row is recorded — a suppressed window
         // must not fold its levels into the next.
         uplinkPeak = 0
         uplinkSumOfSquares = 0
         uplinkLevelSamples = 0
+        _ = uplinkBrightness.takeFields()
         guard UplinkStats.shouldRecordUplinkSummary(context: context) else { return }
 
         let snapshot = uplinkStats
@@ -741,6 +763,7 @@ private final class TapBuffer: @unchecked Sendable {
         guard let srcCd = buffer.floatChannelData?[0] else { return }
         let frameLen = Int(buffer.frameLength)
         guard frameLen > 0 else { return }
+        channel.noteCaptureBuffer(milliseconds: Double(frameLen) * 1000 / buffer.format.sampleRate)
 
         // Fast path: already 48kHz Float32.
         if converter == nil {

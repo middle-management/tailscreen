@@ -113,6 +113,7 @@ public final class VoiceDownlink: @unchecked Sendable {
     /// not "has a decoder", so a stopped stream reads as 0 immediately.
     private var voiceSSRCsThisWindow: Set<UInt32> = []
     private var systemAudioThisWindow = false
+    private var brightness = VoiceBrightness()
 
     /// The counters this type owns. `overrunDrops`/`underruns` stay zero and
     /// are omitted — they belong to the playback queue, which this type
@@ -144,7 +145,8 @@ public final class VoiceDownlink: @unchecked Sendable {
             jitterTargetDepth: jitterTarget,
             burstDepth: max(burstDepthSinceSummary, playoutBacklog.peakDepth),
             outputDevice: nil,
-            playbackQueueTracked: false)
+            playbackQueueTracked: false,
+            brightness: brightness.take())
         voiceSSRCsThisWindow.removeAll(keepingCapacity: true)
         systemAudioThisWindow = false
         burstDepthSinceSummary = 0
@@ -230,6 +232,7 @@ public final class VoiceDownlink: @unchecked Sendable {
             lastSummaryStats = VoiceStats()
             voiceSSRCsThisWindow.removeAll()
             systemAudioThisWindow = false
+            brightness = VoiceBrightness()
         }
     }
 
@@ -348,6 +351,7 @@ public final class VoiceDownlink: @unchecked Sendable {
             // Healthy decode: forget any failure history.
             decoderFailures.removeValue(forKey: parsed.ssrc)
             guard !samples.isEmpty else { return }
+            brightness.add(samples)
             if VoiceReceiveDecisions.clampToUnitRange(&samples) { clampedBuffers += 1 }
             if var updated = state, updated.needsFadeIn {
                 VoiceReceiveDecisions.applyFadeIn(&samples)
