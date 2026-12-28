@@ -96,7 +96,8 @@ public protocol VideoSink: AnyObject {
 
 /// Where decoded audio PCM goes — the host's audio output. PCM is 48 kHz mono
 /// Float32 in `[-1, 1]`, 960 samples per 20 ms Opus frame (the same contract
-/// `OpusVoiceDecoder` produces).
+/// `OpusVoiceDecoder` produces). Called on the thread that reads the network,
+/// so it must neither block nor assume the UI thread.
 public protocol AudioSink: AnyObject {
     func play(_ pcm: [Float])
 }

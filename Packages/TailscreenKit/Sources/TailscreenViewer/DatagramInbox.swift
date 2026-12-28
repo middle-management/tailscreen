@@ -18,15 +18,20 @@ import TailscreenProtocol
 ///
 /// Not an `actor`: the MainActor side needs a synchronous drain to keep its
 /// own tick cadence; `await`ing an actor would reintroduce a suspension per pass.
-final class DatagramInbox: Sendable {
-    struct Datagram: Sendable {
-        let payload: Data
-        let from: String
+public final class DatagramInbox: Sendable {
+    public struct Datagram: Sendable {
+        public let payload: Data
+        public let from: String
+
+        public init(payload: Data, from: String) {
+            self.payload = payload
+            self.from = from
+        }
     }
 
     /// Live datagrams held before overflow starts dropping. ~2048 × 1200B ≈
     /// 2.5MB worst case, about five seconds of a healthy stream.
-    static let defaultCapacity = 2048
+    public static let defaultCapacity = 2048
 
     private struct State {
         /// Moving `head` rather than `removeFirst`, which is O(n) per call
@@ -41,13 +46,25 @@ final class DatagramInbox: Sendable {
 
     private let capacity: Int
     private let state = Guarded(State())
+    /// A struct, because `Guarded` cannot hold a bare closure: see its comment.
+    private struct Shortcut {
+        let take: @Sendable (Datagram) -> Bool
+    }
+    private let shortcut = Guarded<Shortcut?>(nil)
 
-    init(capacity: Int = DatagramInbox.defaultCapacity) {
+    public init(capacity: Int = DatagramInbox.defaultCapacity) {
         self.capacity = capacity
     }
 
+    /// Offer each datagram to `take` first, on the thread that read it. Those
+    /// it returns true for never reach the run loop.
+    public func setShortcut(_ take: @escaping @Sendable (Datagram) -> Bool) {
+        shortcut.withLock { $0 = Shortcut(take: take) }
+    }
+
     /// Enqueue one datagram. Called from the receive task.
-    func push(_ datagram: Datagram) {
+    public func push(_ datagram: Datagram) {
+        if let shortcut = shortcut.withLock({ $0 }), shortcut.take(datagram) { return }
         state.withLock { s in
             guard !s.closed else { return }
             if s.count >= capacity {
@@ -66,7 +83,7 @@ final class DatagramInbox: Sendable {
 
     /// Take up to `limit` datagrams in arrival order. Called from the MainActor
     /// loop; returns an empty array when nothing is queued.
-    func drain(max limit: Int) -> [Datagram] {
+    public func drain(max limit: Int) -> [Datagram] {
         state.withLock { s in
             let available = s.count
             guard available > 0, limit > 0 else { return [] }
@@ -82,45 +99,24 @@ final class DatagramInbox: Sendable {
     }
 
     /// Datagrams discarded on overflow since the session began.
-    var droppedCount: Int {
+    public var droppedCount: Int {
         state.withLock { $0.dropped }
     }
 
     /// Live queue depth, for diagnostics.
-    var depth: Int {
+    public var depth: Int {
         state.withLock { $0.count }
     }
 
     /// Refuse further pushes and release what's held. The receive task may
     /// still be unwinding its own `recv` when the loop exits; this makes its
     /// last push a no-op instead of a leak.
-    func close() {
+    public func close() {
+        shortcut.withLock { $0 = nil }
         state.withLock { s in
             s.closed = true
             s.storage.removeAll()
             s.head = 0
         }
-    }
-}
-
-/// One-way flag the socket-reading task raises when its receive-error budget
-/// is spent (see `TsnetTransport.receiveFailureIsFatal`), read synchronously
-/// by the `@MainActor` run loop — same cross-task hand-off shape as
-/// `DatagramInbox`, for the same suspension-free-read reason.
-///
-/// Without this, a dead socket's `catch { continue }` never surfaced: the loop
-/// kept ticking against an inbox that would never fill again, freezing the
-/// viewer on its last frame with a live-looking UI.
-final class ReceiveFailureFlag: Sendable {
-    private let raised = Guarded(false)
-
-    /// Called from the receive task, once, when the socket is declared dead.
-    func raise() {
-        raised.withLock { $0 = true }
-    }
-
-    /// Polled by the run loop.
-    var isRaised: Bool {
-        raised.withLock { $0 }
     }
 }

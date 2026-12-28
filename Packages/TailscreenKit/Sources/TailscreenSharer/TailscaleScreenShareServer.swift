@@ -637,7 +637,12 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
     /// `filterData` alone — Windows/portal backends are constructed against
     /// an already-picked target (a `WGC.CaptureItem`, a PipeWire node), so
     /// `changeSource` hands over a new factory along with new data.
-    private let captureFactory = Guarded<(@Sendable () -> any CaptureEncoding)?>(nil)
+    private let captureFactory: Guarded<CaptureFactory?>
+
+    /// A struct, because `Guarded` cannot hold a bare closure: see its comment.
+    private struct CaptureFactory {
+        let make: @Sendable () -> any CaptureEncoding
+    }
 
     // (`helperCodec` lives in `Lifecycle` above.)
 
@@ -868,7 +873,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
         promptsForLinks: Bool = false
     ) {
         self.port = port
-        self.captureFactory.withLock { $0 = captureFactory }
+        self.captureFactory = Guarded(captureFactory.map { CaptureFactory(make: $0) })
         self.remoteControlInjector = inputInjector
         self.rendersAnnotations = rendersAnnotations
         self.promptsForLinks = promptsForLinks
@@ -1100,7 +1105,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
         guard let factory = captureFactory.withLock({ $0 }) else {
             throw ScreenShareServerError.noCaptureBackend
         }
-        let helper = factory()
+        let helper = factory.make()
         // Fresh helper ⇒ fresh anchor state: its encoder restarts at the
         // formula/ceiling bitrate, so the first parameter-sets emit must
         // re-anchor even if resolution/codec are unchanged.
@@ -1347,7 +1352,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
         // Swapped BEFORE the restart is scheduled, so the respawn below builds
         // the new source rather than one more copy of the old one.
         if let captureFactory {
-            self.captureFactory.withLock { $0 = captureFactory }
+            self.captureFactory.withLock { $0 = CaptureFactory(make: captureFactory) }
         }
         // Keep the injector's coordinate mapping in step with the new source
         // so a live control grant keeps landing events on the right region.

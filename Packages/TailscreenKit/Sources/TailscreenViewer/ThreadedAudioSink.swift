@@ -4,12 +4,10 @@ import Foundation
 /// Wraps an `AudioDevice` and runs its (blocking) `play(_:)` on a dedicated
 /// thread, so the caller never blocks.
 ///
-/// `ViewerSession.handleAudio` calls `audioSink.play(pcm)` **inline** on the
-/// transport loop. Both the GTK and WinUI viewers service the transport from
-/// the **UI thread** (swift-cross-ui ticks `RunLoop.main`), so a blocking
-/// device write there (~50×/s) would stall the UI and freeze video. This
-/// wrapper turns `play` into a non-blocking enqueue, doing the real write on
-/// its own thread.
+/// `ViewerAudioReceiver` calls `play` **inline** on the thread that reads the
+/// network, so a blocking device write there (~50×/s) would hold up every
+/// packet behind it. This wrapper turns `play` into a non-blocking enqueue,
+/// doing the real write on its own thread.
 ///
 /// The wrapped sink's `play` is only ever invoked from the single drain
 /// thread, so a backend whose device handle isn't thread-safe (`ALSA.PCMPlayer`,

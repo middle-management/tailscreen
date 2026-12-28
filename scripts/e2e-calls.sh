@@ -45,6 +45,7 @@ SIDES="${TAILSCREEN_E2E_SIDE:-sharer viewer}"
 PEER_WAIT="${TAILSCREEN_E2E_PEER_WAIT:-300}"
 mkdir -p "$OUT" "$TOOLS"
 REPORT="$OUT/report.txt"
+DUMPS="$OUT/dumps"
 : > "$REPORT"
 PIDS=()
 declare -A SCREENS=()
@@ -81,6 +82,12 @@ shot() {
     fi
 }
 
+# crash <setup|watch|report> <path>: see the script.
+crash() {
+    TAILSCREEN_BIN="$(cygpath -w "$BIN")" powershell -NoProfile -ExecutionPolicy Bypass \
+        -File "$(native "$ROOT/scripts/e2e-windows-crash.ps1")" "$@"
+}
+
 fail() {
     report "FAIL $1"
     shot failed
@@ -90,6 +97,11 @@ fail() {
         echo "--- tail of ${log#"$OUT"/}"
         tail -n 60 "$log"
     done
+    if [ "$HOST" = windows ]; then
+        crash report "$(cygpath -w "$DUMPS")" > "$OUT/crash.txt" 2>&1 || true
+        echo "--- crash"
+        cat "$OUT/exit-codes.txt" "$OUT/crash.txt" 2>/dev/null | head -n 400 || true
+    fi
     exit 1
 }
 
@@ -192,6 +204,11 @@ if [ "$HOST" = linux ]; then
     sleep 1
     alive "$STARTED" || fail "sound card"
 else
+    mkdir -p "$DUMPS"
+    # Changes the machine's crash settings, so not on anyone's own.
+    [ -z "${GITHUB_ACTIONS:-}" ] || crash setup "$(cygpath -w "$DUMPS")" || true
+    start exits powershell -NoProfile -ExecutionPolicy Bypass \
+        -File "$(native "$ROOT/scripts/e2e-windows-crash.ps1")" watch "$(cygpath -w "$OUT/exit-codes.txt")"
     if runs sharer; then
         start motion powershell -NoProfile -ExecutionPolicy Bypass \
             -File "$(native "$ROOT/scripts/e2e-motion-windows.ps1")"
@@ -199,7 +216,8 @@ else
     for side in $SIDES; do
         mkdir -p "$OUT/home-$side"
         declare -n vars="${side^^}_ENV"
-        vars=(LOCALAPPDATA="$(cygpath -w "$OUT/home-$side")")
+        # Go turns Windows' crash reports off for the whole app, unless told this.
+        vars=(LOCALAPPDATA="$(cygpath -w "$OUT/home-$side")" GOTRACEBACK=wer)
         unset -n vars
     done
 fi

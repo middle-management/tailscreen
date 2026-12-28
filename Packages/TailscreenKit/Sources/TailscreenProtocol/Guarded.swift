@@ -19,6 +19,10 @@ import Foundation
 /// locking genuinely isn't one scoped body (`DiagnosticsRecorder` releases
 /// early inside `record`; `DiagnosticsBundle` guards two separate statics).
 ///
+/// **Never a bare closure as `Value`**: put it in a struct. Every `withLock`
+/// wraps the stored closure in another layer, so each later call goes deeper
+/// until the stack runs out (a viewer died after 20 s of packets).
+///
 /// Cost: one class allocation per property, `pthread_mutex` instead of a raw
 /// futex per acquisition — negligible next to what it buys.
 public final class Guarded<Value>: @unchecked Sendable {

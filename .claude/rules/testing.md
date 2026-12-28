@@ -97,6 +97,7 @@ The harness greps the merged log for `E2E_MARKER firstFrame width=… height=…
 **The same for Linux and Windows** (`scripts/e2e-calls.sh`; all four networks: `e2e-all-calls.sh`). Differences:
 - Needs an app built with `TAILSCREEN_E2E_HOOKS=1`, which links `TailscreenE2E` and compiles each app's `ScriptedCallDriver.swift`. Without it none of that is in the binary. Rebuild after changing the variable.
 - The script and the apps talk through files in `TAILSCREEN_E2E_CONTROL_DIR` (`token`, `first-frame`, `end`, `ended`), since a Windows GUI app has no output or signals.
+- When a Windows app dies, `crash.txt` says where (`scripts/e2e-windows-crash.ps1`) and `exit-codes.txt` how. It needs `GOTRACEBACK=wer`, since the Go runtime in the app otherwise turns Windows' crash reports off. Never upload the crash dump itself: it can hold the job's token.
 - A bad network is `localderp -loss -delay` with `TS_DEBUG_ALWAYS_USE_DERP=1`: no root, same on both systems, but it is the relayed path, not the direct one.
 - On Linux each side needs its own D-Bus session: on a shared one the second app hands over to the first and exits. An app opening an ALSA `pipewire` device with no session manager running hangs at launch.
 
