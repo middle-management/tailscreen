@@ -15,6 +15,9 @@
 # TAILSCREEN_E2E_SIDE=sharer or viewer runs that side alone, for a call with
 # another machine; see `e2e-calls.sh`, which trades the same files.
 #
+# Exits 75 if the call was bad only because the Mac was too busy to run it: worth
+# one more try. `waits.txt` has every wait.
+#
 # Needs a debug build (guest auto-approval is compiled out of release),
 # `gstdbuf` (brew install coreutils), Go, and Screen Recording permission.
 set -euo pipefail
@@ -150,6 +153,60 @@ SWIFT
     mv "$OUT/sharer/token.part" "$OUT/sharer/token"
 fi
 
+# Another program's threads, at the priorities the voice path uses: when these
+# wait for a processor, so does Tailscreen. A real-time thread wakes them, since
+# macOS slows ordinary timers to save power.
+if [ "${TAILSCREEN_E2E_TONE:-0}" = 1 ] && [ "$SIDES" = "sharer viewer" ]; then
+    [ -x "$TOOLS/waits" ] || cat > "$TOOLS/waits.swift" <<'SWIFT'
+import Foundation
+setvbuf(stdout, nil, _IOLBF, 0)
+var base = mach_timebase_info_data_t()
+mach_timebase_info(&base)
+let ticksPerMs = Double(base.denom) / Double(base.numer) * 1e6
+
+var bells: [DispatchSemaphore] = []
+for (name, qos) in [("interactive", QualityOfService.userInteractive), ("default", .default)] {
+    let bell = DispatchSemaphore(value: 0)
+    bells.append(bell)
+    let thread = Thread {
+        var last = mach_absolute_time()
+        while true {
+            bell.wait()
+            let now = mach_absolute_time()
+            let ms = Double(now - last) / ticksPerMs
+            last = now
+            guard ms > 30 else { continue }
+            let from = Date().timeIntervalSince1970 - ms / 1000
+            print("waited \(name) \(String(format: "%.3f", from)) \(Int(ms))")
+        }
+    }
+    thread.qualityOfService = qos
+    thread.start()
+}
+
+var policy = thread_time_constraint_policy_data_t(
+    period: UInt32(10 * ticksPerMs), computation: UInt32(0.5 * ticksPerMs),
+    constraint: UInt32(2 * ticksPerMs), preemptible: 1)
+let size = MemoryLayout<thread_time_constraint_policy_data_t>.size / MemoryLayout<integer_t>.size
+let set = withUnsafeMutablePointer(to: &policy) {
+    $0.withMemoryRebound(to: integer_t.self, capacity: size) {
+        thread_policy_set(
+            pthread_mach_thread_np(pthread_self()), thread_policy_flavor_t(THREAD_TIME_CONSTRAINT_POLICY),
+            $0, mach_msg_type_number_t(size))
+    }
+}
+guard set == KERN_SUCCESS else { fatalError("not real-time: \(set)") }
+print("watching")
+while true {
+    mach_wait_until(mach_absolute_time() + UInt64(10 * ticksPerMs))
+    for bell in bells { bell.signal() }
+}
+SWIFT
+    [ -x "$TOOLS/waits" ] || swiftc -swift-version 5 "$TOOLS/waits.swift" -o "$TOOLS/waits"
+    "$TOOLS/waits" > "$OUT/waits.txt" 2>&1 &
+    PIDS+=("$!")
+fi
+
 # Before the viewer joins, so the handshake suffers too.
 if [ "$LOSS" != 0 ] || [ "$DELAY" != 0 ]; then
     IMPAIRED=1
@@ -250,6 +307,15 @@ BUNDLES=("$OUT"/diagnostics/*/*.jsonl)
 rc=0
 "$GRADER" --verdict "${BUNDLES[@]}" > "$OUT/verdict.txt" || rc=$?
 report "$(cat "$OUT/verdict.txt")"
+if [ "$EXPECT:$rc" = PASS:3 ] && [ -f "$OUT/waits.txt" ]; then
+    starved=0
+    WHY="$("$ROOT/scripts/mac-starved.sh" "$OUT/waits.txt" "$OUT/verdict.txt" "${BUNDLES[@]}")" || starved=$?
+    if [ "$starved" = 0 ]; then
+        report "FAIL call verdict, but $WHY"
+        exit 75
+    fi
+    report "not the Mac's fault: $WHY"
+fi
 case "$EXPECT:$rc" in
     PASS:0) ;;
     FAIL:3) report "PASS the verdict caught the bad network" ;;

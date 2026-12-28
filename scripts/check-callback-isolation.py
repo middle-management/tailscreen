@@ -32,7 +32,7 @@ What this accepts
 -----------------
   * a named handler bound as an explicitly `@Sendable` local, then passed by
     name — `SharerNoticeCenter.ensureAuthorization`, `VoicePlayback.schedule`
-  * a call inside a `nonisolated` function — `MicCapture.installTap`
+  * a call inside a `nonisolated` function — `MicCapture.makeInputSink`
   * a call in a type that is not actor-isolated — `ScreenCapture`, which is
     `@unchecked Sendable` and nonisolated, so its closures inherit nothing
 
@@ -52,6 +52,7 @@ from pathlib import Path
 API_CALLBACKS = [
     "scheduleBuffer",            # AVAudioPlayerNode — AVFAudio's CompletionHandlerQueue
     "installTap",                # AVAudioNode — the audio render thread
+    "AVAudioSinkNode",           # its receiver block — the audio render thread
     "requestAuthorization",      # UNUserNotificationCenter — UN's service queue
     "getNotificationSettings",   # UNUserNotificationCenter — UN's service queue
     "requestAccess",             # AVCaptureDevice — com.apple.root.default-qos
@@ -113,7 +114,7 @@ def isolation_of(lines, index):
         stripped = line.strip()
         # A wrapped signature's closer (`    ) {`) sits at the declaration's own
         # indentation, so letting it lower the level hides the declaration on
-        # the next line up — which is how `MicCapture.installTap`, the
+        # the next line up — which is how `MicCapture.makeInputSink`, the
         # `nonisolated` seam itself, read as isolated. Compiler directives are
         # skipped for the same reason: they carry no indentation.
         if not stripped or stripped[0] in ")}],#" or indent_of(line) >= level:
