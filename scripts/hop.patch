@@ -1,0 +1,118 @@
+diff --git a/Apps/macOS/Sources/TailscaleScreenShareClient.swift b/Apps/macOS/Sources/TailscaleScreenShareClient.swift
+index 098f0347..3cc83940 100644
+--- a/Apps/macOS/Sources/TailscaleScreenShareClient.swift
++++ b/Apps/macOS/Sources/TailscaleScreenShareClient.swift
+@@ -345,6 +345,7 @@ final class TailscaleScreenShareClient: @unchecked Sendable {
+         let job = Task { [pl, addr, packet] in
+             await prev?.value
+             try? await pl.send(packet, to: addr)
++            HopTrace.mark("3-sent")
+         }
+         audioSendTail.withLock { $0 = job }
+     }
+@@ -803,6 +804,7 @@ final class TailscaleScreenShareClient: @unchecked Sendable {
+             do {
+                 let (datagram, from) = try await pl.recv(timeout: 1_000)
+                 consecutiveErrors = 0
++                HopTrace.mark("4-received")
+                 if datagram.isEmpty { continue }
+                 if from != serverAddr { continue }
+                 lastDataNs = DispatchTime.now().uptimeNanoseconds
+diff --git a/Apps/macOS/Sources/VoiceChannel.swift b/Apps/macOS/Sources/VoiceChannel.swift
+index f98eca5b..92c91568 100644
+--- a/Apps/macOS/Sources/VoiceChannel.swift
++++ b/Apps/macOS/Sources/VoiceChannel.swift
+@@ -163,6 +163,7 @@ final class VoiceChannel: @unchecked Sendable {
+     func processOutboundFrame(_ pcm: [Float]) {
+         queue.async {
+             guard !self._isMuted else { return }
++            HopTrace.mark("2-encode")
+             // Also the summary's clock while transmitting, so a session
+             // whose inbound voice stopped keeps reporting it.
+             self.maybeRecordAudioSummary(nowNs: DispatchTime.now().uptimeNanoseconds)
+@@ -184,6 +185,7 @@ final class VoiceChannel: @unchecked Sendable {
+ 
+     func receive(_ packet: Data) {
+         queue.async {
++            HopTrace.mark("5-voicequeue")
+             self.processInbound(packet)
+         }
+     }
+@@ -1165,6 +1167,7 @@ final class MicCapture {
+         timer.schedule(deadline: .now(), repeating: .nanoseconds(Int(intervalNs)))
+         let state = TestToneState()
+         let handler: @Sendable () -> Void = {
++            HopTrace.mark("1-tone")
+             // A late timer skips ticks, but a microphone never loses time: it
+             // hands over everything it heard. Send every frame now due.
+             let due = (DispatchTime.now().uptimeNanoseconds - state.startNs) / intervalNs + 1
+diff --git a/Apps/macOS/Sources/VoicePlayback.swift b/Apps/macOS/Sources/VoicePlayback.swift
+index cef81d6c..b17936f0 100644
+--- a/Apps/macOS/Sources/VoicePlayback.swift
++++ b/Apps/macOS/Sources/VoicePlayback.swift
+@@ -1,6 +1,7 @@
+ import AVFoundation
+ import Foundation
+ import TailscreenAudio
++import TailscreenProtocol
+ 
+ /// One `AVAudioPlayerNode` and the bookkeeping for its queue, on a serial
+ /// queue of its own. **Never the main actor:** decoded audio waiting behind a
+@@ -69,6 +70,7 @@ final class VoicePlayback: @unchecked Sendable {
+     }
+ 
+     private func schedule(_ samples: [Float]) {
++        HopTrace.mark("6-play")
+         guard isReady, let buffer = makeBuffer(samples) else { return }
+         // Counts only if audio resumes shortly after; a drain followed by
+         // silence was a mute or the end of the stream.
+@@ -96,6 +98,7 @@ final class VoicePlayback: @unchecked Sendable {
+ 
+     private func noteConsumed(generation: Int) {
+         queue.async {
++            HopTrace.mark("7-played")
+             self.accounting.consumed(
+                 generation: generation, playerIsPlaying: self.node.isPlaying,
+                 nowNs: DispatchTime.now().uptimeNanoseconds)
+diff --git a/Packages/TailscreenKit/Sources/TailscreenProtocol/HopTrace.swift b/Packages/TailscreenKit/Sources/TailscreenProtocol/HopTrace.swift
+new file mode 100644
+index 00000000..2f5cb5b3
+--- /dev/null
++++ b/Packages/TailscreenKit/Sources/TailscreenProtocol/HopTrace.swift
+@@ -0,0 +1,16 @@
++import Foundation
++
++/// Temporary: says when a step a voice packet passes through went quiet.
++public enum HopTrace {
++    private static let last = Guarded<[String: UInt64]>([:])
++    public static func mark(_ hop: String) {
++        let now = DispatchTime.now().uptimeNanoseconds
++        let gap = last.withLock { state -> UInt64 in
++            defer { state[hop] = now }
++            return now - (state[hop] ?? now)
++        }
++        guard gap > 70_000_000, gap < 5_000_000_000 else { return }
++        let end = Date().timeIntervalSince1970
++        print("HOP \(hop) \(String(format: "%.3f", end - Double(gap) / 1e9)) \(gap / 1_000_000)")
++    }
++}
+diff --git a/Packages/TailscreenKit/Sources/TailscreenSharer/TailscaleScreenShareServer.swift b/Packages/TailscreenKit/Sources/TailscreenSharer/TailscaleScreenShareServer.swift
+index 171088ca..251b4b79 100644
+--- a/Packages/TailscreenKit/Sources/TailscreenSharer/TailscaleScreenShareServer.swift
++++ b/Packages/TailscreenKit/Sources/TailscreenSharer/TailscaleScreenShareServer.swift
+@@ -2450,6 +2450,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
+                 let job = Task { [weak self] in
+                     await prev?.value
+                     try? await pl.send(packet, to: addr)
++                    HopTrace.mark("3-sent")
+                     self?.audioSendTails.withLock { $0[addr]?.queuedFrames -= 1 }
+                 }
+                 chain.task = job
+@@ -2484,6 +2485,7 @@ public final class TailscaleScreenShareServer: @unchecked Sendable {
+         if let pl = media {
+             enqueueAudioPackets(packet, to: validated.recipients, on: pl)
+         }
++        HopTrace.mark("4-received")
+         onAudioReceived?(packet)
+     }
+ 
