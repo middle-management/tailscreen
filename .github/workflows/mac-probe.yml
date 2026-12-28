@@ -1,0 +1,99 @@
+name: Mac probe (temporary)
+# One Mac, because they are scarce: is the voice measurement what loses sound in
+# the clean call, how long are the microphone's pieces, and does shared system
+# audio contain the app's own sound.
+on:
+  push:
+    branches: [claude/elegant-faraday-pa8d4y]
+    paths: ['.github/workflows/mac-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      BASE: 9ed77cc0
+      TAILSCREEN_E2E_TOOLS: ${{ github.workspace }}/.e2e-tools
+      PKG_CONFIG_PATH: ${{ github.workspace }}/Packages/TailscaleKit:/opt/homebrew/lib/pkgconfig
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 5
+      - name: Stop macOS indexing files and looking for updates
+        run: |
+          sudo mdutil -a -i off || true
+          sudo softwareupdate --schedule off || true
+      - name: Build both probes as apps
+        run: |
+          for name in mic echo; do
+            app="$RUNNER_TEMP/$name.app/Contents"
+            mkdir -p "$app/MacOS"
+            printf '%s' "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.tailscreen.${name}probe</string><key>CFBundleExecutable</key><string>probe</string><key>CFBundlePackageType</key><string>APPL</string><key>NSMicrophoneUsageDescription</key><string>Test</string></dict></plist>" > "$app/Info.plist"
+            swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos15.2 "scripts/$name-probe.swift" -o "$app/MacOS/probe"
+            codesign -s - --force "$RUNNER_TEMP/$name.app"
+          done
+      - run: sw_vers; system_profiler SPAudioDataType
+      - name: Microphone, tap against sink
+        timeout-minutes: 3
+        continue-on-error: true
+        run: '"$RUNNER_TEMP/mic.app/Contents/MacOS/probe"'
+      - name: System audio, does the app hear itself
+        timeout-minutes: 3
+        continue-on-error: true
+        run: '"$RUNNER_TEMP/echo.app/Contents/MacOS/probe"'
+      - name: Date files by content, so the build cache applies
+        run: |
+          ./scripts/stable-mtimes.sh
+          { swift --version; git rev-parse HEAD:Packages/TailscaleKit/upstream/libtailscale; } 2>&1 \
+            | shasum | cut -c1-12 | sed 's/^/TOOLS_ID=/' >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            Apps/macOS/.build
+            Packages/TailscreenKit/.build
+          key: mac-link-${{ runner.arch }}-${{ env.TOOLS_ID }}-none
+          restore-keys: mac-link-${{ runner.arch }}-${{ env.TOOLS_ID }}-
+      - uses: ./.github/actions/bootstrap
+        with:
+          libtailscale: host
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: web/viewer/go.mod
+          cache: false
+      - run: brew install opus coreutils
+      # The binaries stay in .build/debug, beside the resources they load.
+      - name: Build with the measurement, without it, and with the new microphone
+        run: |
+          debug=Apps/macOS/.build/debug
+          make build
+          cp "$debug/Tailscreen" "$debug/Tailscreen-with"
+          git rm -rq --cached Apps/macOS Packages/TailscreenKit
+          git clean -fdq Apps/macOS/Sources Packages/TailscreenKit/Sources
+          git checkout -q "$BASE" -- Apps/macOS Packages/TailscreenKit
+          ./scripts/stable-mtimes.sh
+          make build
+          cp "$debug/Tailscreen" "$debug/Tailscreen-without"
+          git checkout -q "$GITHUB_SHA" -- Apps/macOS Packages/TailscreenKit
+          ./scripts/stable-mtimes.sh
+          cmp "$debug/Tailscreen-with" "$debug/Tailscreen-without" && exit 1 || true
+      - name: Eight clean calls, taking turns
+        run: |
+          n=0
+          for which in with without without with with without without with; do
+            n=$((n + 1))
+            export TAILSCREEN_E2E_DIR="$RUNNER_TEMP/ab/$n-$which" TAILSCREEN_E2E_TONE=1
+            TAILSCREEN_BIN="$PWD/Apps/macOS/.build/debug/Tailscreen-$which" ./scripts/e2e-mac-link.sh > "$RUNNER_TEMP/call.log" 2>&1 || true
+            echo "RESULT $n $which: $(grep -E '^(FAIL|PASS:)' "$TAILSCREEN_E2E_DIR/report.txt" | tr '\n' ' ')"
+            find "$TAILSCREEN_E2E_DIR/diagnostics" -name '*.jsonl' -exec jq -r 'select(.event=="audio.summary")|"  over=\(.fields.overruns) under=\(.fields.underruns) burst=\(.fields.burst_depth) measured=\(.fields.voice_ms != null)"' {} +
+            grep -oE '[0-9.]+% idle' "$TAILSCREEN_E2E_DIR/load.txt" | tr '\n' ' '; echo
+          done
+      - name: Compile the new microphone path
+        if: ${{ !cancelled() }}
+        run: git apply scripts/mic-lumps.patch && make build
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-probe
+          path: ${{ runner.temp }}/ab
