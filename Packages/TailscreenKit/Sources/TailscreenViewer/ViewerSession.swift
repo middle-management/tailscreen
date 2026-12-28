@@ -802,9 +802,7 @@ public final class ViewerSession {
             }
             seenKeyframe = true
         }
-        LoopTiming.time("decode") {
-            decoder.decode(accessUnit: au.avcc, codec: au.codec, isKeyframe: au.containsIDR)
-        }
+        decoder.decode(accessUnit: au.avcc, codec: au.codec, isKeyframe: au.containsIDR)
     }
 
     /// True once a keyframe has been submitted; P-frames before it are
@@ -986,8 +984,7 @@ public final class ViewerSession {
             return
         }
         guard audioSink != nil else { return }
-        LoopTiming.gap("voice.handled.gap")
-        LoopTiming.time("voice") { voiceDownlink.ingest(data, nowNs: nowNs) }
+        voiceDownlink.ingest(data, nowNs: nowNs)
     }
 
     // MARK: - Feedback emission

@@ -22,7 +22,6 @@ final class DatagramInbox: Sendable {
     struct Datagram: Sendable {
         let payload: Data
         let from: String
-        var arrivedNs: UInt64 = 0
     }
 
     /// Live datagrams held before overflow starts dropping. ~2048 × 1200B ≈
@@ -55,8 +54,6 @@ final class DatagramInbox: Sendable {
                 s.head += 1
                 s.dropped += 1
             }
-            var datagram = datagram
-            datagram.arrivedNs = LoopTiming.now()
             s.storage.append(datagram)
             // Reclaim the consumed prefix past one capacity's worth —
             // amortized O(1), covers a consumer that only partially keeps up.

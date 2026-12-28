@@ -17,8 +17,9 @@ call() {
     { echo "### $1"; echo '```'; cat "$OUT/$1/report.txt"; echo '```'; } >> "$SUMMARY"
 }
 
-call normal 0 0 PASS 1
-TAILSCREEN_TIMING_SKIP=draw call nodraw 0 0 PASS 1
-TAILSCREEN_TIMING_SKIP=picture call nopicture 0 0 PASS 1
+call clean 0 0 PASS 1
+call lossy 3 40 PASS 0
+call slow 3 100 PASS 0
+call hopeless 5 400 FAIL 0
 
 [ "${#failed[@]}" = 0 ] || { echo "failed: ${failed[*]}"; exit 1; }
