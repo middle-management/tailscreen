@@ -60,6 +60,12 @@ extension UplinkStats {
         /// Bitrate the encoder was configured for, to read against the one
         /// `framesEncoded`/`bytesEncoded` actually achieved.
         public var encoderBitrate: Int
+        /// Longest buffer the microphone handed over this window, in ms. Every
+        /// 20 ms packet in it leaves at once, and the far end has to hold back
+        /// that much sound. Zero when the host does not measure it.
+        public var captureLumpMs: Double
+        /// From ``UplinkBrightness``.
+        public var brightness: UplinkBrightness
 
         public init(
             capturing: Bool = false,
@@ -69,7 +75,9 @@ extension UplinkStats {
             voiceProcessing: Bool = false,
             peakLevel: Float = 0,
             rmsLevel: Double = 0,
-            encoderBitrate: Int = 0
+            encoderBitrate: Int = 0,
+            captureLumpMs: Double = 0,
+            brightness: UplinkBrightness = UplinkBrightness()
         ) {
             self.capturing = capturing
             self.muted = muted
@@ -79,6 +87,8 @@ extension UplinkStats {
             self.peakLevel = peakLevel
             self.rmsLevel = rmsLevel
             self.encoderBitrate = encoderBitrate
+            self.captureLumpMs = captureLumpMs
+            self.brightness = brightness
         }
 
         /// Whether a sample-rate conversion stands between the device and Opus.
@@ -126,6 +136,11 @@ extension UplinkStats {
             fields["capture_hz"] = DiagnosticValue(Int(context.captureSampleRate.rounded()))
             fields["capture_channels"] = DiagnosticValue(context.captureChannels)
         }
+        if context.captureLumpMs > 0 {
+            fields["capture_lump_ms"] = .double((context.captureLumpMs * 10).rounded() / 10)
+        }
+        var brightness = context.brightness
+        fields.merge(brightness.takeFields()) { $1 }
         return fields
     }
 }

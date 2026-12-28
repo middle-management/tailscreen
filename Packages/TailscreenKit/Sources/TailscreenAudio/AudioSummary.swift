@@ -53,6 +53,9 @@ extension VoiceStats {
         /// audio sink; false omits both fields rather than reading a
         /// no-tracking zero as "nothing was dropped".
         public var playbackQueueTracked: Bool
+        /// The received voices as decoded, all speakers together. Nil when
+        /// nobody was heard.
+        public var brightness: VoiceBrightness.Reading?
 
         public init(
             voiceStreams: Int = 0,
@@ -62,7 +65,8 @@ extension VoiceStats {
             jitterTargetDepth: Int = 0,
             burstDepth: Int = 0,
             outputDevice: String? = nil,
-            playbackQueueTracked: Bool = false
+            playbackQueueTracked: Bool = false,
+            brightness: VoiceBrightness.Reading? = nil
         ) {
             self.voiceStreams = voiceStreams
             self.systemAudioIn = systemAudioIn
@@ -72,6 +76,7 @@ extension VoiceStats {
             self.burstDepth = burstDepth
             self.outputDevice = outputDevice
             self.playbackQueueTracked = playbackQueueTracked
+            self.brightness = brightness
         }
     }
 
@@ -114,6 +119,7 @@ extension VoiceStats {
         if let device = context.outputDevice {
             fields["output_device"] = .string(device)
         }
+        fields.merge(context.brightness?.fields() ?? [:]) { $1 }
         return fields
     }
 }
