@@ -797,6 +797,9 @@ public final class TsnetTransport {
                     // the timeout" on some paths; a throw is how it reports it
                     // on others. Neither is an error.
                     guard !datagram.isEmpty else { continue }
+                    if datagram.count > 1, datagram[datagram.startIndex + 1] & 0x7F == 98 {
+                        LoopTiming.gap("voice.arrival.gap")
+                    }
                     inbox.push(DatagramInbox.Datagram(payload: datagram, from: from))
                 } catch {
                     guard !Task.isCancelled else { break }
@@ -899,6 +902,7 @@ public final class TsnetTransport {
         // timeout. Seeded at loop entry so an unanswering sharer still times
         // out.
         var lastDatagramNs = DispatchTime.now().uptimeNanoseconds
+        LoopTiming.watchMainQueue()
         while !pipeline.isStopped && !shouldClose() {
             pipeline.tick(nowNs: DispatchTime.now().uptimeNanoseconds)
             let session = pipeline.session
@@ -978,7 +982,8 @@ public final class TsnetTransport {
                     continue
                 }
                 lastDatagramNs = DispatchTime.now().uptimeNanoseconds
-                pipeline.receive(datagram.payload)
+                LoopTiming.add("inbox.wait", sinceNs: datagram.arrivedNs)
+                LoopTiming.time("receive") { pipeline.receive(datagram.payload) }
             }
             // Idle timeout: a silent-too-long sharer is gone. Only datagrams
             // accepted from the sharer feed `lastDatagramNs`, and the
@@ -998,7 +1003,9 @@ public final class TsnetTransport {
             // session nothing. Still polls rather than being woken by the
             // receive task — worth replacing with a proper signal.
             if batch.isEmpty {
+                let asleep = LoopTiming.now()
                 try? await Task.sleep(for: .milliseconds(Self.idlePollIntervalMs))
+                LoopTiming.add("sleep5", sinceNs: asleep)
             }
         }
         // Resolve the ending. Wire-side causes come from the session

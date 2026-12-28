@@ -23,6 +23,7 @@ import enum TailscreenProtocol.DiagnosticsHost
 import enum TailscreenProtocol.GlobalHotkeyUnavailability
 import struct TailscreenProtocol.LinkOfferInfo
 import enum TailscreenProtocol.NodeBringUpPhase
+import enum TailscreenProtocol.LoopTiming
 import struct TailscreenProtocol.NoticeCandidate
 import struct TailscreenProtocol.PeerListFilter
 import enum TailscreenProtocol.PeerListFilterStore
@@ -295,7 +296,7 @@ struct TailscreenWindowsApp: App {
             }
             WinUIVideoView(
                 store: state.frameStore,
-                generation: state.frameGeneration,
+                generation: rebuildStarted(state.frameGeneration),
                 interaction: interaction)
             if state.micAvailable || interaction.remoteControlAvailable {
                 // Each on its own capability: a sharer that can't inject
@@ -1285,7 +1286,11 @@ final class AppUIState: ObservableObject {
                     Task { @MainActor in self?.viewerNotice = nil }
                 },
                 onFrame: { [weak self] in
-                    Task { @MainActor in self?.frameGeneration &+= 1 }
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if LoopTiming.skipped == "picture", self.frameGeneration > 0 { return }
+                        self.frameGeneration &+= 1
+                    }
                 },
                 onStats: { [weak self] width, height, fps, color in
                     // Fires roughly once a second off the session's thread.
@@ -1812,4 +1817,11 @@ final class AppUIState: ObservableObject {
         return "unknown"
         #endif
     }
+}
+
+/// Marks the start of a window rebuild; the video view's draw is its end.
+@MainActor
+private func rebuildStarted(_ generation: Int) -> Int {
+    LoopTiming.begin("rebuild.to.draw")
+    return generation
 }

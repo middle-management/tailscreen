@@ -5,6 +5,7 @@ import TailscreenL10n
 import enum TailscreenProtocol.AnnotationRasterizer
 import enum TailscreenProtocol.InputEvent
 import struct TailscreenProtocol.KeyModifiers
+import enum TailscreenProtocol.LoopTiming
 import enum TailscreenProtocol.VideoColorRange
 import enum TailscreenProtocol.ViewerPointerMapping
 import enum TailscreenProtocol.ViewerZoomMath
@@ -77,7 +78,11 @@ struct WinUIVideoView: WinUIElementRepresentable {
 
     @MainActor
     func updateWinUIElement(_ element: WinUI.Image, context: Context) {
-        context.coordinator.draw(from: store, into: element, interaction: interaction)
+        LoopTiming.end("rebuild.to.draw")
+        if LoopTiming.skipped == "draw" { return }
+        LoopTiming.time("draw") {
+            context.coordinator.draw(from: store, into: element, interaction: interaction)
+        }
     }
 
     /// Take whatever the parent offers, falling back to 16:9. The frame's own
