@@ -15,8 +15,8 @@
 # TAILSCREEN_E2E_SIDE=sharer or viewer runs that side alone, for a call with
 # another machine; see `e2e-calls.sh`, which trades the same files.
 #
-# Exits 75 if the call was bad only because the Mac itself froze: worth one more
-# try. `freezes.txt` has every freeze.
+# Exits 75 if the call was bad only because the Mac was too busy to run it: worth
+# one more try. `waits.txt` has every wait.
 #
 # Needs a debug build (guest auto-approval is compiled out of release),
 # `gstdbuf` (brew install coreutils), Go, and Screen Recording permission.
@@ -153,15 +153,37 @@ SWIFT
     mv "$OUT/sharer/token.part" "$OUT/sharer/token"
 fi
 
-# A real-time thread, like the ones that play sound: nothing short of the whole
-# Mac stopping delays it, and macOS never slows its timer to save power.
+# Another program's threads, at the priorities the voice path uses: when these
+# wait for a processor, so does Tailscreen. A real-time thread wakes them, since
+# macOS slows ordinary timers to save power.
 if [ "${TAILSCREEN_E2E_TONE:-0}" = 1 ] && [ "$SIDES" = "sharer viewer" ]; then
-    [ -x "$TOOLS/freezes" ] || cat > "$TOOLS/freezes.swift" <<'SWIFT'
+    [ -x "$TOOLS/waits" ] || cat > "$TOOLS/waits.swift" <<'SWIFT'
 import Foundation
 setvbuf(stdout, nil, _IOLBF, 0)
 var base = mach_timebase_info_data_t()
 mach_timebase_info(&base)
 let ticksPerMs = Double(base.denom) / Double(base.numer) * 1e6
+
+var bells: [DispatchSemaphore] = []
+for (name, qos) in [("interactive", QualityOfService.userInteractive), ("default", .default)] {
+    let bell = DispatchSemaphore(value: 0)
+    bells.append(bell)
+    let thread = Thread {
+        var last = mach_absolute_time()
+        while true {
+            bell.wait()
+            let now = mach_absolute_time()
+            let ms = Double(now - last) / ticksPerMs
+            last = now
+            guard ms > 30 else { continue }
+            let from = Date().timeIntervalSince1970 - ms / 1000
+            print("waited \(name) \(String(format: "%.3f", from)) \(Int(ms))")
+        }
+    }
+    thread.qualityOfService = qos
+    thread.start()
+}
+
 var policy = thread_time_constraint_policy_data_t(
     period: UInt32(10 * ticksPerMs), computation: UInt32(0.5 * ticksPerMs),
     constraint: UInt32(2 * ticksPerMs), preemptible: 1)
@@ -175,20 +197,13 @@ let set = withUnsafeMutablePointer(to: &policy) {
 }
 guard set == KERN_SUCCESS else { fatalError("not real-time: \(set)") }
 print("watching")
-var last = mach_absolute_time()
 while true {
-    mach_wait_until(last + UInt64(10 * ticksPerMs))
-    let now = mach_absolute_time()
-    let ms = Double(now - last) / ticksPerMs
-    if ms > 30 {
-        let from = Date().timeIntervalSince1970 - ms / 1000
-        print("froze \(String(format: "%.3f", from)) \(Int(ms))")
-    }
-    last = now
+    mach_wait_until(mach_absolute_time() + UInt64(10 * ticksPerMs))
+    for bell in bells { bell.signal() }
 }
 SWIFT
-    [ -x "$TOOLS/freezes" ] || swiftc -swift-version 5 "$TOOLS/freezes.swift" -o "$TOOLS/freezes"
-    "$TOOLS/freezes" > "$OUT/freezes.txt" 2>&1 &
+    [ -x "$TOOLS/waits" ] || swiftc -swift-version 5 "$TOOLS/waits.swift" -o "$TOOLS/waits"
+    "$TOOLS/waits" > "$OUT/waits.txt" 2>&1 &
     PIDS+=("$!")
 fi
 
@@ -292,10 +307,10 @@ BUNDLES=("$OUT"/diagnostics/*/*.jsonl)
 rc=0
 "$GRADER" --verdict "${BUNDLES[@]}" > "$OUT/verdict.txt" || rc=$?
 report "$(cat "$OUT/verdict.txt")"
-if [ "$EXPECT:$rc" = PASS:3 ] && [ -f "$OUT/freezes.txt" ]; then
-    froze=0
-    WHY="$("$ROOT/scripts/mac-froze.sh" "$OUT/freezes.txt" "$OUT/verdict.txt" "${BUNDLES[@]}")" || froze=$?
-    if [ "$froze" = 0 ]; then
+if [ "$EXPECT:$rc" = PASS:3 ] && [ -f "$OUT/waits.txt" ]; then
+    starved=0
+    WHY="$("$ROOT/scripts/mac-starved.sh" "$OUT/waits.txt" "$OUT/verdict.txt" "${BUNDLES[@]}")" || starved=$?
+    if [ "$starved" = 0 ]; then
         report "FAIL call verdict, but $WHY"
         exit 75
     fi

@@ -13,7 +13,7 @@ on:
     paths:
       - '.github/workflows/mac-calls.yml'
       - 'scripts/e2e-mac-link.sh'
-      - 'scripts/mac-froze.sh'
+      - 'scripts/mac-starved.sh'
       - 'scripts/net-impair.sh'
 
 concurrency:
@@ -133,13 +133,13 @@ jobs:
         env:
           TAILSCREEN_E2E_TONE: '1'
           TAILSCREEN_E2E_DIR: ${{ runner.temp }}/mac-link/clean
-        # 75: the Mac froze whenever sound was lost. Once more, and only once.
+        # 75: the Mac was too busy whenever sound was lost. Once more, and only once.
         run: |
           rc=0
           ./scripts/e2e-mac-link.sh || rc=$?
           [ "$rc" = 75 ] || exit "$rc"
-          echo "::warning::the Mac froze during the clean call, so it is made again"
-          mv "$TAILSCREEN_E2E_DIR" "$TAILSCREEN_E2E_DIR-frozen"
+          echo "::warning::the Mac was too busy for the clean call, so it is made again"
+          mv "$TAILSCREEN_E2E_DIR" "$TAILSCREEN_E2E_DIR-starved"
           ./scripts/e2e-mac-link.sh
       # The real internet differs from night to night, so not on pull requests.
       # The other two jobs make the same calls, in the same order.
@@ -176,8 +176,8 @@ jobs:
         run: |
           {
             sw_vers
-            for network in clean clean-frozen lossy slow hopeless; do
-              [ "$network" != clean-frozen ] || [ -d "$RUNNER_TEMP/mac-link/$network" ] || continue
+            for network in clean clean-starved lossy slow hopeless; do
+              [ "$network" != clean-starved ] || [ -d "$RUNNER_TEMP/mac-link/$network" ] || continue
               echo "### $network"
               echo '```'
               cat "$RUNNER_TEMP/mac-link/$network/report.txt" || echo "no report"
