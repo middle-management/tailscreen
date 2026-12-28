@@ -57,6 +57,16 @@ final class ScriptedCallTests: XCTestCase {
         XCTAssertEqual(try tone.readPCM().samples.count, 480)
     }
 
+    func testSurvivesATimeThatPassesBetweenTwoLooksAtTheClock() throws {
+        var now: UInt64 = 0
+        let tone = ToneSource(
+            clock: {
+                now += 3_000_000
+                return now
+            }, sleep: { _ in })
+        XCTAssertEqual(try tone.readPCM().samples.count, 480)
+    }
+
     func testTheToneIsUnbrokenAcrossReads() throws {
         var now: UInt64 = 0
         let tone = ToneSource(clock: { now }, sleep: { now += $0 })
