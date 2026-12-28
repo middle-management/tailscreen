@@ -27,7 +27,7 @@ jobs:
           sudo softwareupdate --schedule off || true
       - name: Build both probes as apps
         run: |
-          for name in mic echo; do
+          for name in echo; do
             app="$RUNNER_TEMP/$name.app/Contents"
             mkdir -p "$app/MacOS"
             printf '%s' "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.tailscreen.${name}probe</string><key>CFBundleExecutable</key><string>probe</string><key>CFBundlePackageType</key><string>APPL</string><key>NSMicrophoneUsageDescription</key><string>Test</string></dict></plist>" > "$app/Info.plist"
@@ -35,10 +35,6 @@ jobs:
             codesign -s - --force "$RUNNER_TEMP/$name.app"
           done
       - run: sw_vers; system_profiler SPAudioDataType
-      - name: Microphone, tap against sink
-        timeout-minutes: 3
-        continue-on-error: true
-        run: '"$RUNNER_TEMP/mic.app/Contents/MacOS/probe"'
       - name: System audio, does the app hear itself
         timeout-minutes: 3
         continue-on-error: true
@@ -69,14 +65,17 @@ jobs:
           debug=Apps/macOS/.build/debug
           make build
           cp "$debug/Tailscreen" "$debug/Tailscreen-with"
-          git rm -rq --cached Apps/macOS Packages/TailscreenKit
-          git clean -fdq Apps/macOS/Sources Packages/TailscreenKit/Sources
+          # The one added file stays, unused: SwiftPM trips over a removed one.
           git checkout -q "$BASE" -- Apps/macOS Packages/TailscreenKit
           ./scripts/stable-mtimes.sh
           make build
           cp "$debug/Tailscreen" "$debug/Tailscreen-without"
           git checkout -q "$GITHUB_SHA" -- Apps/macOS Packages/TailscreenKit
           ./scripts/stable-mtimes.sh
+          git apply scripts/mic-lumps.patch
+          touch Apps/macOS/Package.swift Packages/TailscreenKit/Package.swift
+          make build
+          cp "$debug/Tailscreen" "$debug/Tailscreen-newmic"
           cmp "$debug/Tailscreen-with" "$debug/Tailscreen-without" && exit 1 || true
       - name: Eight clean calls, taking turns
         run: |
@@ -89,9 +88,16 @@ jobs:
             find "$TAILSCREEN_E2E_DIR/diagnostics" -name '*.jsonl' -exec jq -r 'select(.event=="audio.summary")|"  over=\(.fields.overruns) under=\(.fields.underruns) burst=\(.fields.burst_depth) measured=\(.fields.voice_ms != null)"' {} +
             grep -oE '[0-9.]+% idle' "$TAILSCREEN_E2E_DIR/load.txt" | tr '\n' ' '; echo
           done
-      - name: Compile the new microphone path
+      - name: Two calls with the microphone, old way then new
         if: ${{ !cancelled() }}
-        run: git apply scripts/mic-lumps.patch && make build
+        run: |
+          for which in with newmic; do
+            export TAILSCREEN_E2E_DIR="$RUNNER_TEMP/ab/mic-$which" TAILSCREEN_AUTOSTART_MIC=1
+            TAILSCREEN_BIN="$PWD/Apps/macOS/.build/debug/Tailscreen-$which" ./scripts/e2e-mac-link.sh > "$RUNNER_TEMP/call.log" 2>&1 || true
+            echo "RESULT microphone $which: $(grep -E '^(FAIL|PASS:)' "$TAILSCREEN_E2E_DIR/report.txt" | tr '\n' ' ')"
+            grep -hE "MicCapture|VPIO" "$TAILSCREEN_E2E_DIR"/{sharer,viewer}.log || true
+            find "$TAILSCREEN_E2E_DIR/diagnostics" -name '*.jsonl' -exec jq -c 'select(.event=="audio.uplink.summary" or .event=="audio.summary")|.fields|{capture_lump_ms,capture_hz,capture_channels,voice_processing,frames_encoded,jitter_ms,jitter_target,underruns,overruns}' {} +
+          done
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

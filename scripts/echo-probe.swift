@@ -105,7 +105,7 @@ func capture(exclude: Bool, withoutApp: Bool, label: String) async throws {
         for mode in [
             ["helper", "helper, nothing left out (must be heard)"],
             ["helper", "exclude", "helper, own sound left out (what we ship)"],
-            ["helper", "exclude", "without-app", "helper, app left out by filter"],
+            ["helper", "helper, nothing left out, again (must be heard)"],
         ] {
             let helper = Process()
             helper.executableURL = Bundle.main.executableURL
@@ -117,6 +117,8 @@ func capture(exclude: Bool, withoutApp: Bool, label: String) async throws {
             try await Task.sleep(for: .seconds(3))
         }
         try await capture(exclude: true, withoutApp: false, label: "same process, own sound left out (must be silent)")
+        try await Task.sleep(for: .seconds(3))
+        try await capture(exclude: false, withoutApp: false, label: "same process, nothing left out (must be heard)")
         withExtendedLifetime(tone) {}
     }
 }
