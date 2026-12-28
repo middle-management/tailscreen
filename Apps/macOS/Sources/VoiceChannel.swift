@@ -92,12 +92,12 @@ final class VoiceChannel: @unchecked Sendable {
         var sampleRate: Double = 0
         var channels = 0
         var voiceProcessing = false
-        /// Longest tap buffer since the last row.
+        /// Longest piece the device handed over since the last row.
         var lumpMs = 0.0
     }
     private let captureNote = OSAllocatedUnfairLock<CaptureNote>(initialState: CaptureNote())
 
-    /// Only knowable once a buffer has arrived — see `TapBuffer.ensureConverter`.
+    /// Only knowable once the engine runs — see `MicCapture.beginReading`.
     func noteCaptureFormat(sampleRate: Double, channels: Int) {
         captureNote.withLock {
             $0.sampleRate = sampleRate
@@ -105,7 +105,7 @@ final class VoiceChannel: @unchecked Sendable {
         }
     }
 
-    /// Called for every buffer from the input tap.
+    /// The longest piece the device handed over since the last call.
     func noteCaptureBuffer(milliseconds: Double) {
         captureNote.withLock { $0.lumpMs = max($0.lumpMs, milliseconds) }
     }
@@ -676,24 +676,22 @@ final class VoiceChannel: @unchecked Sendable {
     #endif
 }
 
-/// Drains the AVAudioEngine input tap on the audio render thread and feeds
-/// 960-sample frames into the VoiceChannel. Lives outside `@MainActor`:
-/// installTap fires on AVAudioEngine's serialized real-time queue, and
-/// hopping every callback to MainActor would introduce unacceptable latency
-/// at 50Hz.
-///
-/// All state is touched only from the tap callback, which AVAudioEngine
-/// serializes.
-private final class TapBuffer: @unchecked Sendable {
+/// Takes the microphone off the real-time audio thread and feeds 960-sample
+/// frames into the `VoiceChannel`. The sink node's block only copies into the
+/// ring; resampling, encoding and sending happen on `queue`, which owns every
+/// other field.
+private final class CaptureReader: @unchecked Sendable {
     private let channel: VoiceChannel
+    /// A second at 48 kHz: far more than `queue` should ever fall behind.
+    private let ring = CaptureRing(capacity: 48_000)
+    private let queue = DispatchQueue(label: "MicCapture.reader", qos: .userInteractive)
+    private let wake: DispatchSourceUserDataAdd
+    /// Nil while the microphone is off: whatever arrives is thrown away.
+    private var sourceFormat: AVAudioFormat?
     private var framer = PCMFramer(frameSamples: VoiceChannel.samplesPerFrame)
     private var converter: AVAudioConverter?
     private let targetFormat: AVAudioFormat
-    private var sourceSampleRate: Double = 0
-    private var lastSourceFormat: AVAudioFormat?
     private let logger = TSLogger()
-
-    var usesConverter: Bool { converter != nil }
 
     init?(channel: VoiceChannel) {
         self.channel = channel
@@ -706,33 +704,50 @@ private final class TapBuffer: @unchecked Sendable {
             )
         else { return nil }
         self.targetFormat = target
+        self.wake = DispatchSource.makeUserDataAddSource(queue: queue)
+        wake.setEventHandler { [weak self] in self?.drain() }
+        wake.activate()
     }
 
-    /// `AVAudioInputNode.outputFormat(forBus:)` lies on macOS+VPIO until the
-    /// first buffer renders, so the real format is only known once buffers
-    /// arrive. Always extracts channel 0 to mono first: with VPIO the input
-    /// bus presents multi-channel `[mic, ref_L, ref_R]`, and
-    /// AVAudioConverter's default downmix sums all channels (clipping).
-    private func ensureConverter(for sourceFormat: AVAudioFormat) -> Bool {
-        if let last = lastSourceFormat,
-            last.sampleRate == sourceFormat.sampleRate,
-            last.channelCount == sourceFormat.channelCount,
-            last.commonFormat == sourceFormat.commonFormat
-        {
-            return true
-        }
-        lastSourceFormat = sourceFormat
-        sourceSampleRate = sourceFormat.sampleRate
+    deinit { wake.cancel() }
 
+    /// The microphone is live and hands over `format`.
+    func begin(format: AVAudioFormat) {
+        queue.async {
+            _ = self.ring.read()
+            self.framer.reset()
+            self.sourceFormat = self.ensureConverter(for: format) ? format : nil
+        }
+    }
+
+    /// Returns once nothing more can be sent, so muting is immediate.
+    func end() {
+        queue.sync { sourceFormat = nil }
+    }
+
+    /// On the real-time audio thread: no allocation, no waiting. Only channel 0:
+    /// with VPIO the input is `[mic, ref_L, ref_R]`, and mixing them clips.
+    func receive(_ list: UnsafePointer<AudioBufferList>, frames: Int) {
+        let first = list.pointee.mBuffers
+        guard let data = first.mData else { return }
+        ring.write(
+            data.assumingMemoryBound(to: Float.self), count: frames,
+            stride: max(1, Int(first.mNumberChannels)))
+        wake.add(data: 1)
+    }
+
+    private func ensureConverter(for sourceFormat: AVAudioFormat) -> Bool {
+        guard sourceFormat.commonFormat == .pcmFormatFloat32 else {
+            logger.log("MicCapture: cannot read a microphone delivering \(sourceFormat)")
+            return false
+        }
         // No AVAudioConverter needed if the mono-extracted format already
         // matches 48kHz mono Float32.
-        if sourceFormat.sampleRate == 48_000
-            && sourceFormat.commonFormat == .pcmFormatFloat32
-        {
+        if sourceFormat.sampleRate == 48_000 {
             converter = nil
             channel.noteCaptureFormat(
                 sampleRate: sourceFormat.sampleRate, channels: Int(sourceFormat.channelCount))
-            logger.log("MicCapture: tap delivering \(sourceFormat) — using channel 0, no resample needed.")
+            logger.log("MicCapture: microphone delivering \(sourceFormat) — using channel 0, no resample needed.")
             return true
         }
         guard
@@ -752,47 +767,36 @@ private final class TapBuffer: @unchecked Sendable {
         channel.noteCaptureFormat(
             sampleRate: sourceFormat.sampleRate, channels: Int(sourceFormat.channelCount))
         logger.log(
-            "MicCapture: tap delivering \(sourceFormat) — picking channel 0, resampling \(sourceFormat.sampleRate) → 48 kHz."
+            "MicCapture: microphone delivering \(sourceFormat) — picking channel 0, resampling \(sourceFormat.sampleRate) → 48 kHz."
         )
         return true
     }
 
-    func process(_ buffer: AVAudioPCMBuffer) {
-        guard ensureConverter(for: buffer.format) else { return }
-
-        guard let srcCd = buffer.floatChannelData?[0] else { return }
-        let frameLen = Int(buffer.frameLength)
-        guard frameLen > 0 else { return }
-        channel.noteCaptureBuffer(milliseconds: Double(frameLen) * 1000 / buffer.format.sampleRate)
+    private func drain() {
+        let chunk = ring.read()
+        guard let sourceRate = sourceFormat?.sampleRate, !chunk.samples.isEmpty else { return }
+        channel.noteCaptureBuffer(milliseconds: Double(chunk.longestWrite) * 1000 / sourceRate)
+        if chunk.dropped > 0 {
+            logger.log("MicCapture: fell behind the microphone; \(chunk.dropped) samples lost.")
+        }
 
         // Fast path: already 48kHz Float32.
-        if converter == nil {
-            let samples = Array(UnsafeBufferPointer(start: srcCd, count: frameLen))
-            appendAndDrain(samples)
+        guard let converter else {
+            appendAndDrain(chunk.samples)
             return
         }
 
-        guard let converter = converter,
-            let monoFmt = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: buffer.format.sampleRate,
-                channels: 1,
-                interleaved: false
-            ),
+        let frameLen = chunk.samples.count
+        guard
             let monoBuf = AVAudioPCMBuffer(
-                pcmFormat: monoFmt,
-                frameCapacity: AVAudioFrameCount(frameLen)
-            ),
+                pcmFormat: converter.inputFormat, frameCapacity: AVAudioFrameCount(frameLen)),
             let monoCd = monoBuf.floatChannelData?[0]
         else { return }
         monoBuf.frameLength = AVAudioFrameCount(frameLen)
-        memcpy(monoCd, srcCd, frameLen * MemoryLayout<Float>.size)
+        _ = UnsafeMutableBufferPointer(start: monoCd, count: frameLen).update(fromContentsOf: chunk.samples)
 
-        let ratio = 48_000.0 / sourceSampleRate
-        let outCap = AVAudioFrameCount(Double(frameLen) * ratio + 64)
-        guard outCap > 0,
-            let outBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCap)
-        else { return }
+        let outCap = AVAudioFrameCount(Double(frameLen) * 48_000 / sourceRate + 64)
+        guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCap) else { return }
 
         final class OneShot: @unchecked Sendable {
             var done = false
@@ -841,18 +845,13 @@ final class MicCapture {
     private let systemAudioPlayer: VoicePlayback
     private let mixer: AVAudioMixerNode
     private let outputFormat: AVAudioFormat
-    private var tapBuffer: TapBuffer?
+    /// Both live as long as the engine; `reader` ignores sound while the
+    /// microphone is off.
+    private var reader: CaptureReader?
+    private var inputSink: AVAudioSinkNode?
     private var isPlaying = false
     private(set) var isCapturing = false
     private var configChangeObserver: NSObjectProtocol?
-
-    /// AVAudioEngine only renders an input node when something downstream
-    /// pulls from it; installing a tap alone is not enough on macOS. Without
-    /// this, the engine pulls input once at start-up then idles, surfacing
-    /// as "one tap buffer, then silence". `outputVolume = 0` keeps the user
-    /// from hearing their own voice.
-    private let inputSinkMixer = AVAudioMixerNode()
-    private var inputSinkConnected = false
 
     /// Isolates codec/transport/playback bugs from AEC/feedback issues when
     /// running two instances on one Mac.
@@ -984,8 +983,8 @@ final class MicCapture {
         channel.onMixedPCM = playVoice
         channel.onSystemAudioPCM = playSystemAudio
 
-        // A reconfigure tears down node connections, so an installed input
-        // tap stops firing ("exactly one packet, then silence").
+        // A reconfigure tears down node connections, so the microphone goes
+        // quiet ("exactly one packet, then silence").
         configChangeObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
@@ -1045,8 +1044,7 @@ final class MicCapture {
             channel.noteVoiceProcessing(true)
         } catch {
             channel.noteVoiceProcessing(false)
-            // Don't swallow: without VPIO, AEC is off and the tap often
-            // fires once before the engine renegotiates.
+            // Don't swallow: without VPIO, AEC is off.
             logger.log("MicCapture: VPIO not engaged: \(error). Continuing without AEC.")
         }
         // Voice processing swaps the I/O unit under the output node, so the
@@ -1058,41 +1056,20 @@ final class MicCapture {
         let defaultInput = AudioDevices.defaultInputID().flatMap { AudioDevices.name(of: $0) }
         logger.log("MicCapture: default input device = \(defaultInput ?? "<unknown>")")
 
-        guard let buffer = TapBuffer(channel: channel) else {
-            throw NSError(
-                domain: "Tailscreen.VoiceChannel",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Could not allocate TapBuffer target format"]
-            )
-        }
-        self.tapBuffer = buffer
-
-        // See `inputSinkMixer` doc-comment.
-        if !inputSinkConnected {
-            engine.attach(inputSinkMixer)
-            inputSinkMixer.outputVolume = 0
-            engine.connect(engine.inputNode, to: inputSinkMixer, format: nil)
-            engine.connect(inputSinkMixer, to: mixer, format: outputFormat)
-            inputSinkConnected = true
-        }
-
-        // `format: nil`: pre-start `outputFormat(forBus:)` lies (returns the
-        // output device's format), so the real format is discovered lazily
-        // inside TapBuffer.
-        Self.installTap(on: engine.inputNode, buffer: buffer)
+        try connectInput()
 
         applyInputDevice()
         applyOutputDevice()
         try engine.start()
         if isPlaying { resumePlayers() }
+        beginReading()
         logger.log("MicCapture: capture started (engineRunning=\(engine.isRunning)).")
 
         isCapturing = true
         channel.noteCapturing(true)
     }
 
-    /// Disable microphone capture. Removes the tap; engine stays running
-    /// for playback.
+    /// Disable microphone capture. The engine stays running for playback.
     func disableCapture() {
         guard isCapturing else { return }
         if let t = testToneTimer {
@@ -1103,8 +1080,7 @@ final class MicCapture {
             logger.log("MicCapture: test-tone capture disabled.")
             return
         }
-        engine.inputNode.removeTap(onBus: 0)
-        tapBuffer = nil
+        reader?.end()
         isCapturing = false
         channel.noteCapturing(false)
         logger.log("MicCapture: capture disabled.")
@@ -1116,8 +1092,7 @@ final class MicCapture {
             self.configChangeObserver = nil
         }
         if isCapturing {
-            engine.inputNode.removeTap(onBus: 0)
-            tapBuffer = nil
+            reader?.end()
             isCapturing = false
             channel.noteCapturing(false)
         }
@@ -1134,8 +1109,8 @@ final class MicCapture {
     /// uninitializes on a hardware format/route change:
     /// - Player queues went with the engine, so bookkeeping resets and
     ///   re-primes via the jitter-buffer kick.
-    /// - The input tap stops firing and the input format may have changed;
-    ///   rebuild the converter and reinstall the tap while capturing.
+    /// - The input format may have changed: reconnect the sink and rebuild
+    ///   the converter while capturing.
     /// - The engine must restart even for a listening-only viewer, not just
     ///   while capturing.
     private func handleConfigurationChange() {
@@ -1143,14 +1118,14 @@ final class MicCapture {
         if isPlaying {
             suspendPlayers(reason: "configuration change")
         }
-        if isCapturing {
-            engine.inputNode.removeTap(onBus: 0)
-            guard let buffer = TapBuffer(channel: channel) else {
-                logger.log("MicCapture: configuration change — TapBuffer alloc failed; capture stalled.")
+        // The test tone never opens the microphone.
+        let usesMicrophone = isCapturing && testToneTimer == nil
+        if usesMicrophone {
+            reader?.end()
+            do { try connectInput() } catch {
+                logger.log("MicCapture: configuration change — \(error); capture stalled.")
                 return
             }
-            self.tapBuffer = buffer
-            Self.installTap(on: engine.inputNode, buffer: buffer)
         }
         if !engine.isRunning {
             if isPlaying { connectPlayers() }
@@ -1162,6 +1137,7 @@ final class MicCapture {
             }
         }
         if isPlaying { resumePlayers() }
+        if usesMicrophone { beginReading() }
         logger.log(
             "MicCapture: engine reconfigured after configuration change "
                 + "(playing=\(isPlaying) capturing=\(isCapturing) running=\(engine.isRunning)).")
@@ -1220,19 +1196,39 @@ final class MicCapture {
         channel.processOutboundFrame(samples)
     }
 
+    /// A sink node, not `installTap`: a tap never delivers less than 100 ms at
+    /// a time, which reaches the listener as delay and jitter.
+    private func connectInput() throws {
+        if inputSink == nil {
+            guard let reader = CaptureReader(channel: channel) else {
+                throw NSError(
+                    domain: "Tailscreen.VoiceChannel",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Could not allocate the capture format"]
+                )
+            }
+            let sink = Self.makeInputSink(for: reader)
+            engine.attach(sink)
+            self.reader = reader
+            inputSink = sink
+        }
+        if let inputSink { engine.connect(engine.inputNode, to: inputSink, format: nil) }
+    }
+
+    /// Only once the engine runs: before that the input node reports the
+    /// output device's format.
+    private func beginReading() {
+        guard let inputSink else { return }
+        reader?.begin(format: inputSink.inputFormat(forBus: 0))
+    }
+
     /// Nonisolated so the retained closure doesn't inherit `@MainActor`
     /// isolation, which would trip Swift 6's executor check on the audio
     /// render thread.
-    nonisolated private static func installTap(
-        on inputNode: AVAudioInputNode,
-        buffer: TapBuffer
-    ) {
-        inputNode.installTap(
-            onBus: 0,
-            bufferSize: 1024,
-            format: nil
-        ) { avBuffer, _ in
-            buffer.process(avBuffer)
+    nonisolated private static func makeInputSink(for reader: CaptureReader) -> AVAudioSinkNode {
+        AVAudioSinkNode { _, frameCount, list in
+            reader.receive(list, frames: Int(frameCount))
+            return noErr
         }
     }
 
