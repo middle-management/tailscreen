@@ -7,7 +7,8 @@
 # too. One bad window without a wait is the app's, and the grade stands.
 set -euo pipefail
 
-MIN_MS="${TAILSCREEN_E2E_WAIT_MS:-100}"
+# The least sound a player holds back: three packets of 20 ms.
+MIN_MS="${TAILSCREEN_E2E_WAIT_MS:-60}"
 WAITS="$1"
 VERDICT="$2"
 shift 2
