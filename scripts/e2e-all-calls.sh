@@ -22,4 +22,13 @@ call lossy 3 40 PASS 0
 call slow 3 100 PASS 0
 call hopeless 5 400 FAIL 0
 
+# Temporary: until the crash shows itself.
+case "$(uname -s)" in
+    MINGW*)
+        for n in 1 2 3 4 5 6 7 8; do
+            TAILSCREEN_E2E_SUSTAIN=45 call "again-$n" 0 0 PASS 1
+            ! grep -q 'viewer exited' "$OUT/again-$n/report.txt" || break
+        done ;;
+esac
+
 [ "${#failed[@]}" = 0 ] || { echo "failed: ${failed[*]}"; exit 1; }
