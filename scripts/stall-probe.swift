@@ -2,6 +2,8 @@
 // gap here is the Mac itself, not Tailscreen.
 import Foundation
 setvbuf(stdout, nil, _IOLBF, 0)
+let awake = ProcessInfo.processInfo.beginActivity(
+    options: [.userInitiated, .latencyCritical], reason: "timing")
 for (name, qos) in [
     ("interactive", QualityOfService.userInteractive), ("initiated", .userInitiated),
     ("default", .default), ("utility", .utility)

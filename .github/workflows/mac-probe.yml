@@ -51,17 +51,26 @@ jobs:
           git apply scripts/hop.patch
           touch Apps/macOS/Package.swift Packages/TailscreenKit/Package.swift
           make build
+          debug=Apps/macOS/.build/debug
+          cp "$debug/Tailscreen" "$debug/Tailscreen-before"
+          sed -i '' 's/DispatchQueue(label: "VoiceChannel")/DispatchQueue(label: "VoiceChannel", qos: .userInteractive)/' Apps/macOS/Sources/VoiceChannel.swift
+          grep -q '"VoiceChannel", qos' Apps/macOS/Sources/VoiceChannel.swift
+          make build
+          cp "$debug/Tailscreen" "$debug/Tailscreen-after"
           swiftc -O -swift-version 5 scripts/stall-probe.swift -o "$RUNNER_TEMP/stall-probe"
-      - name: Ten clean calls
+      - name: Sixteen clean calls, taking turns
         run: |
-          for n in $(seq 10); do
-            export TAILSCREEN_E2E_DIR="$RUNNER_TEMP/ab/$n" TAILSCREEN_E2E_TONE=1
+          n=0
+          for which in before after after before before after after before before after after before before after after before; do
+            n=$((n + 1))
+            export TAILSCREEN_BIN="$PWD/Apps/macOS/.build/debug/Tailscreen-$which"
+            export TAILSCREEN_E2E_DIR="$RUNNER_TEMP/ab/$n-$which" TAILSCREEN_E2E_TONE=1
             mkdir -p "$TAILSCREEN_E2E_DIR"
             "$RUNNER_TEMP/stall-probe" > "$TAILSCREEN_E2E_DIR/stall.log" &
             probe=$!
             ./scripts/e2e-mac-link.sh > "$RUNNER_TEMP/call.log" 2>&1 || true
             kill "$probe"
-            echo "RESULT $n: $(grep -E '^(FAIL|PASS:)' "$TAILSCREEN_E2E_DIR/report.txt" | tr '\n' ' ')"
+            echo "RESULT $n $which: $(grep -E '^(FAIL|PASS:)' "$TAILSCREEN_E2E_DIR/report.txt" | tr '\n' ' ')"
           done
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
