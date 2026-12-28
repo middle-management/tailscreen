@@ -1,0 +1,63 @@
+name: Mac probe (temporary)
+# One Mac, because they are scarce: is the voice measurement what loses sound in
+# the clean call, how long are the microphone's pieces, and does shared system
+# audio contain the app's own sound.
+on:
+  push:
+    branches: [claude/elegant-faraday-pa8d4y]
+    paths: ['.github/workflows/mac-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      BASE: 9ed77cc0
+      TAILSCREEN_E2E_TOOLS: ${{ github.workspace }}/.e2e-tools
+      PKG_CONFIG_PATH: ${{ github.workspace }}/Packages/TailscaleKit:/opt/homebrew/lib/pkgconfig
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 5
+      - name: Stop macOS indexing files and looking for updates
+        run: |
+          sudo mdutil -a -i off || true
+          sudo softwareupdate --schedule off || true
+      - name: Date files by content, so the build cache applies
+        run: |
+          ./scripts/stable-mtimes.sh
+          { swift --version; git rev-parse HEAD:Packages/TailscaleKit/upstream/libtailscale; } 2>&1 \
+            | shasum | cut -c1-12 | sed 's/^/TOOLS_ID=/' >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            Apps/macOS/.build
+            Packages/TailscreenKit/.build
+          key: mac-link-${{ runner.arch }}-${{ env.TOOLS_ID }}-none
+          restore-keys: mac-link-${{ runner.arch }}-${{ env.TOOLS_ID }}-
+      - uses: ./.github/actions/bootstrap
+        with:
+          libtailscale: host
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: web/viewer/go.mod
+          cache: false
+      - run: brew install opus coreutils
+      # The binaries stay in .build/debug, beside the resources they load.
+      - run: make build
+      - name: Ten clean calls
+        run: |
+          for n in $(seq 10); do
+            export TAILSCREEN_E2E_DIR="$RUNNER_TEMP/ab/$n" TAILSCREEN_E2E_TONE=1
+            rc=0
+            ./scripts/e2e-mac-link.sh > "$RUNNER_TEMP/call.log" 2>&1 || rc=$?
+            [ -s "$TAILSCREEN_E2E_DIR/waits.txt" ] || tail -40 "$RUNNER_TEMP/call.log"
+            echo "RESULT $n exit $rc: $(grep -E '^(FAIL|PASS:|not the)' "$TAILSCREEN_E2E_DIR/report.txt" | tr '\n' ' ')"
+          done
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-probe
+          path: ${{ runner.temp }}/ab
