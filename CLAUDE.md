@@ -52,7 +52,7 @@ Port **7447** TCP+UDP (`NetworkConfig.tailscreenPort` — never write the litera
 ## Swift conventions
 
 - `@MainActor` on UI state and anything constructing an `NSWindow`. `@unchecked Sendable` on networking classes that own their thread safety.
-- **Never `Synchronization.Mutex`** — TSan can't see it, so `linux-tsan` passing says nothing. Use `Guarded` (TailscreenProtocol) for new lock-guarded state, or a plain `NSLock`. Multi-threaded types need a test that touches them from several threads.
+- **Never `Synchronization.Mutex`** — TSan can't see it, so `linux-tsan` passing says nothing. Use `Guarded` (TailscreenProtocol) for new lock-guarded state, or a plain `NSLock`. Never store a bare closure in a `Guarded`: wrap it in a struct, or every access nests it deeper until the stack overflows. Multi-threaded types need a test that touches them from several threads.
 - `CVPixelBuffer` isn't `Sendable` — convert to `CGImage` before hopping to `@MainActor`.
 - No `Task { … self … }` in `deinit`.
 - Log with `TSLogger`, not `print`. Surface UI errors via `appState.showAlertMessage(title:message:)`.
