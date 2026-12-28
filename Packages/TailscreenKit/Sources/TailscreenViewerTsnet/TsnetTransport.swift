@@ -219,9 +219,11 @@ public final class TsnetTransport {
         }
     }
 
-    /// How often the loop runs with nothing arriving, for what goes by the
-    /// clock (NACK aging, RR, `shouldClose`). Costs an idle viewer almost nothing.
-    private static let tickIntervalMs = 5
+    /// How long the loop parks when the inbox came back empty. With the socket
+    /// on its own task there's no blocking `recv` left to pace it; 5ms keeps
+    /// tick cadence (NACK aging, RR, `shouldClose`) inside every deadline
+    /// while costing an idle viewer almost nothing.
+    private static let idlePollIntervalMs = 5
 
     /// The brought-up ephemeral node, retained between `prepare` and `run` so
     /// a picker flow can list sharers before choosing one to dial. `run`
@@ -779,7 +781,8 @@ public final class TsnetTransport {
         // `Task.detached`, NOT `Task` — a plain `Task { }` here would inherit
         // MainActor isolation, running `recv` on the same executor as the run
         // loop and measuring 15.6 datagrams/s (5× worse than the batched
-        // drain it replaced) because the two take turns.
+        // drain it replaced) because the two take turns with a 5ms idle sleep
+        // between them.
         let inbox = wiring.inbox
         let receiveFailure = ReceiveFailureFlag()
         let receiveLogger = logger
@@ -839,13 +842,6 @@ public final class TsnetTransport {
             receiverTask.cancel()
             inbox.close()
         }
-        let tickTask = Task.detached {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(Self.tickIntervalMs))
-                inbox.wake()
-            }
-        }
-        defer { tickTask.cancel() }
 
         // The viewer's own voice, out through the same ordered queue the
         // control bytes use. Built here (needs the outbound queue and the
@@ -876,8 +872,8 @@ public final class TsnetTransport {
             "HELLO queued to \(dest) via \(transportLabel) (caps=\(effectiveCaps.rawValue)) — awaiting HELLO_ACK…"
         )
 
-        // Receive + tick loop. `tickTask` gives a steady tick cadence even with
-        // no inbound traffic. Session-state transitions are
+        // Receive + tick loop. `recv`'s timeout gives a steady tick cadence
+        // even with no inbound traffic. Session-state transitions are
         // announced once each so the user sees admission/pending-approval
         // rather than a silent window.
         var loggedPending = false
@@ -997,7 +993,13 @@ public final class TsnetTransport {
                 transportEndReason = .timedOut
                 break
             }
-            if batch.isEmpty { await inbox.wait() }
+            // Pacing: with the socket on its own task, an empty inbox is the
+            // idle signal and this sleep is the tick cadence, costing a busy
+            // session nothing. Still polls rather than being woken by the
+            // receive task — worth replacing with a proper signal.
+            if batch.isEmpty {
+                try? await Task.sleep(for: .milliseconds(Self.idlePollIntervalMs))
+            }
         }
         // Resolve the ending. Wire-side causes come from the session
         // (`closeReason`), transport-side from the loop above; a

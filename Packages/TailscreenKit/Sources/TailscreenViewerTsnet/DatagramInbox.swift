@@ -18,23 +18,15 @@ import TailscreenProtocol
 ///
 /// Not an `actor`: the MainActor side needs a synchronous drain to keep its
 /// own tick cadence; `await`ing an actor would reintroduce a suspension per pass.
-///
-/// The loop is woken by each datagram rather than polling: a short sleep lasts
-/// 15.6 ms or more on Windows, which made incoming voice that uneven.
-public final class DatagramInbox: Sendable {
-    public struct Datagram: Sendable {
-        public let payload: Data
-        public let from: String
-
-        public init(payload: Data, from: String) {
-            self.payload = payload
-            self.from = from
-        }
+final class DatagramInbox: Sendable {
+    struct Datagram: Sendable {
+        let payload: Data
+        let from: String
     }
 
     /// Live datagrams held before overflow starts dropping. ~2048 × 1200B ≈
     /// 2.5MB worst case, about five seconds of a healthy stream.
-    public static let defaultCapacity = 2048
+    static let defaultCapacity = 2048
 
     private struct State {
         /// Moving `head` rather than `removeFirst`, which is O(n) per call
@@ -43,10 +35,6 @@ public final class DatagramInbox: Sendable {
         var head = 0
         var dropped = 0
         var closed = false
-        /// The run loop, while it waits. There is only one.
-        var waiter: CheckedContinuation<Void, Never>?
-        /// Woken with nobody waiting, so the next wait must not sleep.
-        var woken = false
 
         var count: Int { storage.count - head }
     }
@@ -54,12 +42,12 @@ public final class DatagramInbox: Sendable {
     private let capacity: Int
     private let state = Guarded(State())
 
-    public init(capacity: Int = DatagramInbox.defaultCapacity) {
+    init(capacity: Int = DatagramInbox.defaultCapacity) {
         self.capacity = capacity
     }
 
     /// Enqueue one datagram. Called from the receive task.
-    public func push(_ datagram: Datagram) {
+    func push(_ datagram: Datagram) {
         state.withLock { s in
             guard !s.closed else { return }
             if s.count >= capacity {
@@ -74,47 +62,11 @@ public final class DatagramInbox: Sendable {
                 s.head = 0
             }
         }
-        wake()
-    }
-
-    /// Release the run loop from `wait`, now or the next time it gets there.
-    public func wake() {
-        let waiter = state.withLock { s in
-            defer { s.waiter = nil }
-            s.woken = s.waiter == nil
-            return s.waiter
-        }
-        waiter?.resume()
-    }
-
-    /// Return once something was pushed since the last wait, or `wake` or
-    /// `close` was called. May return with nothing queued. Always gives up the
-    /// actor, so a steady stream cannot keep the UI thread to itself.
-    public func wait() async {
-        let ready = state.withLock { s in
-            defer { s.woken = false }
-            return s.woken || s.closed
-        }
-        guard !ready else {
-            await Task.yield()
-            return
-        }
-        await withCheckedContinuation { continuation in
-            let resumeNow = state.withLock { s in
-                if s.woken || s.closed {
-                    s.woken = false
-                    return true
-                }
-                s.waiter = continuation
-                return false
-            }
-            if resumeNow { continuation.resume() }
-        }
     }
 
     /// Take up to `limit` datagrams in arrival order. Called from the MainActor
     /// loop; returns an empty array when nothing is queued.
-    public func drain(max limit: Int) -> [Datagram] {
+    func drain(max limit: Int) -> [Datagram] {
         state.withLock { s in
             let available = s.count
             guard available > 0, limit > 0 else { return [] }
@@ -130,24 +82,45 @@ public final class DatagramInbox: Sendable {
     }
 
     /// Datagrams discarded on overflow since the session began.
-    public var droppedCount: Int {
+    var droppedCount: Int {
         state.withLock { $0.dropped }
     }
 
     /// Live queue depth, for diagnostics.
-    public var depth: Int {
+    var depth: Int {
         state.withLock { $0.count }
     }
 
     /// Refuse further pushes and release what's held. The receive task may
     /// still be unwinding its own `recv` when the loop exits; this makes its
     /// last push a no-op instead of a leak.
-    public func close() {
+    func close() {
         state.withLock { s in
             s.closed = true
             s.storage.removeAll()
             s.head = 0
         }
-        wake()
+    }
+}
+
+/// One-way flag the socket-reading task raises when its receive-error budget
+/// is spent (see `TsnetTransport.receiveFailureIsFatal`), read synchronously
+/// by the `@MainActor` run loop — same cross-task hand-off shape as
+/// `DatagramInbox`, for the same suspension-free-read reason.
+///
+/// Without this, a dead socket's `catch { continue }` never surfaced: the loop
+/// kept ticking against an inbox that would never fill again, freezing the
+/// viewer on its last frame with a live-looking UI.
+final class ReceiveFailureFlag: Sendable {
+    private let raised = Guarded(false)
+
+    /// Called from the receive task, once, when the socket is declared dead.
+    func raise() {
+        raised.withLock { $0 = true }
+    }
+
+    /// Polled by the run loop.
+    var isRaised: Bool {
+        raised.withLock { $0 }
     }
 }
